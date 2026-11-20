@@ -95,4 +95,10 @@ install(PROGRAMS
   RENAME commander_benchmark
 )
 
+if(BUILD_TESTING)
+  find_package(ament_cmake_gtest REQUIRED)
+  ament_add_gtest(test_collision_matrix_edit test/test_collision_matrix_edit.cpp)
+  ament_target_dependencies(test_collision_matrix_edit moveit_core moveit_msgs)
+endif()
+
 ament_package()
