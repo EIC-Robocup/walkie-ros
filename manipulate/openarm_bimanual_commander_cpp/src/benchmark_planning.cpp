@@ -470,6 +470,10 @@ struct PlanOutcome
   double duration_s{0.0};  // after time parameterization at full speed
 };
 
+// The OMPL planner of every plan, set once from --planner-id before the first plan.
+// The commander's planner_id and whole_body_planner_id parameters both default to it.
+std::string planner_id = "RRTConnect";
+
 PlanOutcome plan(
     const planning_pipeline::PlanningPipeline & pipeline, const planning_scene::PlanningSceneConstPtr & scene,
     const moveit::core::RobotState & start, const moveit_msgs::msg::Constraints & goal, const std::string & group,
@@ -478,7 +482,7 @@ PlanOutcome plan(
   planning_interface::MotionPlanRequest req;
   req.group_name = group;
   req.pipeline_id = "ompl";
-  req.planner_id = "RRTConnect";
+  req.planner_id = planner_id;
   req.allowed_planning_time = seconds;
   req.num_planning_attempts = attempts;
   req.max_velocity_scaling_factor = 1.0;
@@ -923,6 +927,7 @@ int run(int argc, char ** argv)
     else if (arg == "--finger-padding") finger_padding = std::stod(next());
     else if (arg == "--pad-links") pad_links_arg = next();
     else if (arg == "--wb-clearances") wb_clearances_arg = next();
+    else if (arg == "--planner-id") planner_id = next();
   }
   // Each clearance in cm as the target names spell it, such as "_c03_".
   std::vector<std::string> wb_clearances;
@@ -1002,6 +1007,24 @@ int run(int argc, char ** argv)
   const std::string tip = "openarm_left_hand";
   const std::string shoulder = "openarm_left_link1";
   const auto * arm = model->getJointModelGroup(arm_group);
+  // MoveIt plans a planner that a group does not list with the group's default and only
+  // logs a warning, which would put the default's numbers under this planner's name.
+  for (const auto & group : {arm_group, body_group}) {
+    rclcpp::Parameter listed;
+    const auto name = "ompl." + group + ".planner_configs";
+    if (!node->get_parameter(name, listed) ||
+        listed.get_type() != rclcpp::ParameterType::PARAMETER_STRING_ARRAY) {
+      RCLCPP_FATAL(node->get_logger(), "No %s parameter", name.c_str());
+      return 1;
+    }
+    const auto planners = listed.as_string_array();
+    if (std::find(planners.begin(), planners.end(), planner_id) == planners.end()) {
+      RCLCPP_FATAL(
+          node->get_logger(), "--planner-id %s is not in %s of ompl_planning.yaml", planner_id.c_str(),
+          group.c_str());
+      return 1;
+    }
+  }
 
   std::map<std::string, double> home_seed;
   {
@@ -1031,7 +1054,8 @@ int run(int argc, char ** argv)
          << quote(param("ompl." + arm_group + ".longest_valid_segment_fraction"))
          << ",\"segment_fraction_body\":"
          << quote(param("ompl." + body_group + ".longest_valid_segment_fraction"))
-         << ",\"planning_time\":" << planning_time << ",\"ik_calls\":" << ik_calls << ",\"quick\":" << quick
+         << ",\"planner_id\":" << quote(planner_id) << ",\"planning_time\":" << planning_time
+         << ",\"ik_calls\":" << ik_calls << ",\"quick\":" << quick
          << ",\"pose_times\":" << quote(pose_times_arg) << ",\"ik_first_times\":" << quote(ik_first_times_arg)
          << ",\"pose_repeats\":" << pose_repeats << ",\"wb_presets\":" << quote(wb_presets_arg)
          << ",\"finger_padding\":" << finger_padding << ",\"pad_links\":" << quote(pad_links_arg)

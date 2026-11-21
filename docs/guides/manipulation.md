@@ -1669,6 +1669,7 @@ file; the results are complete.
     | `scenes` | `empty,boxes,octomap:0.03,octomap:0.02` | `octomap:<resolution>` fills an octomap from the box faces |
     | `sections` | all eight | Comma-separated |
     | `planning_time` | `5.0` | Planning time per plan, in seconds |
+    | `planner_id` | `RRTConnect` | OMPL planner of every plan. The benchmark refuses a planner that `ompl_planning.yaml` does not list for both `left_arm_lift` and `whole_body_left`, since MoveIt would plan it with RRTConnect. |
     | `ik_calls`, `plan_trials` | `16`, `3` | IK calls per target in the `ik` section, and single-attempt plans per IK solution in the `arm_plan` section |
     | `attempt_counts`, `attempt_goals` | `1,4,10000`, `4` | For the `attempts` section |
     | `pose_times` | `1.5,5` | Planning times of the `pose_plan` section |

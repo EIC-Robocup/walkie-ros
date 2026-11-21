@@ -79,6 +79,7 @@ def _make_nodes(context: LaunchContext):
         "--finger-padding", arg("finger_padding"),
         "--pad-links", arg("pad_links"),
         "--wb-clearances", arg("wb_clearances"),
+        "--planner-id", arg("planner_id"),
     ]
     if arg("quick").lower() == "true":
         command.append("--quick")
@@ -127,6 +128,12 @@ def generate_launch_description():
                 "'default;arm_first base_xy=2 arm=0.1 rest=0.2'.",
             ),
             DeclareLaunchArgument("planning_time", default_value="5.0"),
+            DeclareLaunchArgument(
+                "planner_id",
+                default_value="RRTConnect",
+                description="OMPL planner of every plan. It must be listed for left_arm_lift and "
+                "whole_body_left in ompl_planning.yaml.",
+            ),
             DeclareLaunchArgument(
                 "attempt_goals",
                 default_value="4",
