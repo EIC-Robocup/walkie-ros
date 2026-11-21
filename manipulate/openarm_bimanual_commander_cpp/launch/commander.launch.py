@@ -5,6 +5,17 @@ from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 from moveit_configs_utils import MoveItConfigsBuilder
 
+# Every link of both arms from the shoulder out. finger_padding inflates each of them
+# against the octomap and collision objects; self-collision checks stay unpadded.
+_PADDED_LINKS = [
+    f"openarm_{side}_{link}"
+    for side in ("left", "right")
+    for link in (
+        "link1", "link2", "link3", "link4", "link5", "link6", "link7",
+        "hand", "left_finger", "right_finger", "wristcam_bracket",
+    )
+]
+
 
 def _make_commander(context: LaunchContext, base_mode_lc):
     # The commander builds its own robot model, so base_mode has to reach its SRDF
@@ -41,6 +52,9 @@ def _make_commander(context: LaunchContext, base_mode_lc):
                 "whole_body_weight_lift": 2.0,
                 "whole_body_weight_arm_joints": [0.1, 0.1, 0.1, 0.1, 0.0, 0.0, 0.0],
             },
+            # Plans keep 3 cm from sensed voxels with every arm link, not only the
+            # fingers. See "Collision padding" in docs/guides/manipulation.md.
+            {"finger_padding": 0.03, "finger_pad_links": _PADDED_LINKS},
         ],
     )
     return [commander_node]

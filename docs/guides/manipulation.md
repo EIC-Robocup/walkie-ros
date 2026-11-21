@@ -263,7 +263,7 @@ Most parameters take effect live. The node reads `plan_only` and
     | --- | --- | --- |
     | `grasp_attach_enable` | `true` | Master switch for the planning-scene changes of `grasp_scene_action` |
     | `grasp_object_size` | `[0.09, 0.05, 0.16]` | Size of the attached box, in meters |
-    | `finger_padding_enable`, `finger_padding` | `true`, `0.01` | Pad the finger links in collision checking |
+    | `finger_padding_enable`, `finger_padding`, `finger_pad_links` | `true`, `0.01`, the four finger links | Pad these links against the octomap and collision objects. `commander.launch.py` sets 0.03 m on every arm link, see [Collision padding](#collision-padding) |
     | `table_enable` | `false` | Add a table box to the planning scene (`table_pose`, `table_size`) |
     | `allow_gripper_vs_octomap` | `false` | Ignore collisions between the gripper links and the octomap only, for grasping inside sensed voxels |
 
@@ -776,15 +776,73 @@ solution in collision.
 | --- | --- | --- |
 | Forward, wrist camera bracket below: (0, π/2, 0) | Wrist camera bracket | 0.111 m |
 | Forward, bracket on top: (0, -π/2, π) | Hand body | 0.030 m |
-| Down: (0, π, 0) | Fingertips | 0.095 m, plus 0.01 m finger padding |
+| Down: (0, π, 0) | Fingertips | 0.095 m |
 
 Add a margin on top. The octomap places a table top up to about 0.04 m above its
 real height: the voxel size is 0.03 m, and in MuJoCo `base_footprint` sits 6 mm
 below the floor. A whole-body goal must also stay clear with the lift 0.01 m below
-its goal, because the lift settles a few millimetres short. Plan for about 0.05 m in
-all over the real surface for a whole-body goal. The demo's forward-pointing targets
-use 0.2 m above the box top, and its deep target under the table top leaves about
-0.10 m.
+its goal, because the lift settles a few millimetres short. Every arm link also keeps
+the 0.03 m [collision padding](#collision-padding) that `commander.launch.py` sets.
+Plan for about 0.08 m in all over the real surface for a whole-body goal. The demo's
+forward-pointing targets use 0.2 m above the box top, and its deep target under the
+table top leaves about 0.10 m.
+
+### Collision padding { #collision-padding }
+
+`commander.launch.py` pads every link of both arms by 0.03 m, from `link1` out to the
+fingers and the wrist camera bracket. MoveIt inflates each padded link by that much
+when it checks the robot against the octomap and collision objects, so a plan keeps
+0.03 m from every sensed voxel. Self-collision checks stay unpadded. The commander's
+own defaults pad only the four finger links, by 0.01 m.
+
+The padding covers errors the planner cannot see: the base straying from its planned
+path in `map`, the arm sagging under a load, and depth noise. A 0.03 m voxel can add
+up to 0.03 m more on the side that faces the robot.
+
+The commander sends the padding to `move_group` as a planning-scene change 3 s after
+it starts. A restarted `move_group` loses it, so restart the commander after
+`move_group`. To change the padding live:
+
+```bash
+pixi run ros2 param set /bimanual_commander finger_padding 0.02
+```
+
+While `allow_gripper_vs_octomap` is on, the gripper's links (the hand, the fingers,
+`link7` and the wrist camera bracket) ignore the octomap, padding included.
+`bringup/scripts/sim_bottle_pick.py` turns it on for the straight approach, so the
+padding holds for the reach to the pre-grasp pose and for every goal without the
+allowance.
+
+??? info "Results of 2026-11-21: padding against reach"
+    `scenes:=octomap:0.03 sections:=whole_body wb_clearances:=3,15` with the launch
+    file's weights, the idle arm in `home` and in `standby`: 36 goals per column. A
+    goal's clearance is the gap between the table top and the gripper's lowest point.
+    "Every arm link" is the launch file's list.
+
+    | Padding | Padded links | Goals 0.15 m above the table | Goals 0.03 m above the table |
+    | --- | --- | --- | --- |
+    | 0.01 m | The four finger links, the node's defaults | 36 | 36 |
+    | 0.02 m | Every arm link | 36 | 0 |
+    | 0.03 m | Every arm link, the launch file's | 36 | 0 |
+    | 0.05 m | Every arm link | 36 | not run |
+    | 0.08 m | Every arm link | 34 | not run |
+    | 0.10 m | Every arm link | 20 | not run |
+    | 0.04 m | `link1` to `link6` | 36 | 24 |
+    | 0.10 m | `link1` to `link6` | 30 | 16 |
+
+    - A goal 0.03 m above the table leaves the gripper closer to the table's voxels
+      than any padding of 0.02 m or more allows. A grasp reaches such a pose with
+      `allow_gripper_vs_octomap` on.
+    - Up to 0.05 m, every goal 0.15 m above the table is still reached. From 0.08 m
+      the forearm, the wrist and the hand meet the table's voxels, and at 0.10 m 16 of
+      the 36 goals fail.
+    - A side grasp with the bracket up, at the centre height of a bottle 0.12 m above
+      the table, holds the hand body about 0.09 m above the real table top, and the
+      table's voxels can stand 0.04 m higher. The pre-grasp pose then has room for
+      0.03 m of padding and the 0.01 m lift check, but not for 0.05 m.
+    - With exact boxes (`scenes:=boxes`) more goals pass, because a box face does not
+      stand above the real surface: all 36 goals 0.15 m above the table at every
+      padding, and 28 of those 0.03 m above it at 0.02 m.
 
 ### Tune whole-body goals { #tune-whole-body-goals }
 
