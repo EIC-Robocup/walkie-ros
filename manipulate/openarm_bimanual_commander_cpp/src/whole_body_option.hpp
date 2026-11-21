@@ -123,6 +123,7 @@ public:
         node_->declare_parameter<double>("whole_body_weight_base_xy", defaults.base_xy);
         node_->declare_parameter<double>("whole_body_weight_base_yaw", defaults.base_yaw);
         node_->declare_parameter<double>("whole_body_weight_lift", defaults.lift);
+        node_->declare_parameter<double>("whole_body_weight_facing", defaults.facing);
         node_->declare_parameter<std::vector<double>>(
             "whole_body_weight_arm_joints", std::vector<double>(defaults.arm.begin(), defaults.arm.end()));
         // One weight for every arm joint, or seven, so the parameter takes either type.
@@ -132,8 +133,8 @@ public:
         node_->declare_parameter<int64_t>("whole_body_candidates", static_cast<int64_t>(max_candidates_));
         const auto goal_parameters = node_->get_parameters(
             {"whole_body_rest_state", "whole_body_weight_base_xy", "whole_body_weight_base_yaw",
-             "whole_body_weight_lift", "whole_body_weight_arm_joints", "whole_body_weight_rest",
-             "whole_body_candidates"});
+             "whole_body_weight_lift", "whole_body_weight_facing", "whole_body_weight_arm_joints",
+             "whole_body_weight_rest", "whole_body_candidates"});
         for (const auto & p : goal_parameters) {
             std::string reason;
             if (!validateParameter(p, reason)) throw std::invalid_argument(reason);
@@ -304,7 +305,7 @@ public:
             return false;
         }
         if ((name == "whole_body_weight_base_xy" || name == "whole_body_weight_base_yaw" ||
-             name == "whole_body_weight_lift") &&
+             name == "whole_body_weight_lift" || name == "whole_body_weight_facing") &&
             !(std::isfinite(p.as_double()) && p.as_double() >= 0.0)) {
             reason = name + " must be zero or positive";
             return false;
@@ -361,6 +362,7 @@ public:
             else if (name == "whole_body_weight_base_xy") weights_.base_xy = p.as_double();
             else if (name == "whole_body_weight_base_yaw") weights_.base_yaw = p.as_double();
             else if (name == "whole_body_weight_lift") weights_.lift = p.as_double();
+            else if (name == "whole_body_weight_facing") weights_.facing = p.as_double();
             else if (name == "whole_body_weight_rest") weights_.rest = *restWeights(p);
             else if (name == "whole_body_candidates") max_candidates_ = static_cast<std::size_t>(p.as_int());
             else if (name == "whole_body_weight_arm_joints") {
@@ -1182,7 +1184,8 @@ private:
         // base pose can sit behind an obstacle while the next one does not.
         const int max_plan_attempts = 5;
         whole_body_goal::CandidateSearch search(
-            samples, settings.weights, base, current, settings.rest, settings.max_candidates);
+            samples, settings.weights, base, {goal.position.x, goal.position.y}, current, settings.rest,
+            settings.max_candidates);
         while (planned < max_plan_attempts) {
             const auto candidate = search.next(usable);
             if (canceled()) return cancelResult();
@@ -1242,8 +1245,8 @@ private:
             RCLCPP_INFO(
                 node_->get_logger(),
                 "Whole-body goal on %s: candidate %d of %d usable, cost %.3f (base %.3f m %.3f rad, "
-                "lift %.3f m, arm %.3f rad, %.3f rad from rest state '%s')",
-                group_name.c_str(), planned, solved, candidate->cost, m.base_xy, m.base_yaw, m.lift,
+                "facing %.3f rad off the target, lift %.3f m, arm %.3f rad, %.3f rad from rest state '%s')",
+                group_name.c_str(), planned, solved, candidate->cost, m.base_xy, m.base_yaw, m.facing, m.lift,
                 m.armTotal(), m.restTotal(), settings.rest_state.c_str());
             return Outcome{true, false, ""};
         }

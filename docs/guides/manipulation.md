@@ -851,30 +851,45 @@ poses around the target and solves IK at each. It scores every usable one by how
 it moves each part from the current state, and plans to the cheapest first:
 
 ```text
-cost = base_xy × base travel (m) + base_yaw × base turn (rad) + lift × lift travel (m)
+cost = base_xy × base travel (m) + base_yaw × base turn (rad)
+     + facing × angle between the base's heading and the target (rad)
+     + lift × lift travel (m)
      + Σ arm[i] × motion of arm joint i (rad)
      + Σ rest[i] × |arm joint i − whole_body_rest_state joint i| (rad)
 ```
 
 A higher weight makes its part move less, at the cost of the others. Only the ratios
-matter: doubling every weight picks the same pose. The node's defaults weigh base
-travel and, at 0.3, the arm's distance from `rest_pose`, a reach over a table (see
+matter: doubling every weight picks the same pose. The facing term is not a motion. It
+is the angle between the robot's heading at the goal and the direction from the base to
+the target, so its weight keeps the target in front of the robot and its head camera.
+The node's defaults weigh base travel and, at 0.3, the arm's distance from
+`rest_pose`, a reach over a table (see
 [Planning groups and named states](#planning-groups-and-named-states)). The robot
 stands near the target, and goal postures stay near `rest_pose` where a little more
 base travel allows it.
 
-`commander.launch.py` changes three of them, so the base moves more, the lift less,
-and the wrist more than the shoulder and elbow: `whole_body_weight_base_xy` 0.5,
-`whole_body_weight_lift` 2.0, and `whole_body_weight_arm_joints` 0.1 on joint1 to
-joint4 and 0.0 on the wrist joints. In the benchmark this cut lift travel by about a
-third, for 6 cm more base travel, see
-[Compare weights in the benchmark](#compare-weights-in-the-benchmark). Every launch
-file that includes it, such as `whole_body_demo.launch.py`, gets these values.
+`commander.launch.py` changes five of them:
+
+| Parameter | `commander.launch.py` | Effect |
+| --- | --- | --- |
+| `whole_body_weight_base_xy` | 0.2 | Base travel is cheap next to arm motion |
+| `whole_body_weight_lift` | 2.0 | The lift stays near its height |
+| `whole_body_weight_facing` | 0.5 | The robot turns toward the target |
+| `whole_body_weight_arm_joints` | `[0.5, 0.5, 0.3, 0.15, 0.15, 0.1, 0.1]` | The shoulder and elbow move less than the wrist |
+| `whole_body_weight_rest` | `[0.7, 0.7, 0.5, 0.3, 0.1, 0.1, 0.1]` | The shoulder and elbow end near `whole_body_rest_state`, the wrist turns freely |
+
+Against the launch file's weights before 2026-11-22, the target ended about 30° off
+the robot's heading instead of 47° to 49°, for 5 to 6 cm more base travel, 0.6 rad more
+arm motion and about 0.4 s more search per goal, see
+[Compare weights in the benchmark](#compare-weights-in-the-benchmark).
+Every launch file that includes it, such as `whole_body_demo.launch.py`, gets these
+values.
 
 | You want | Set |
 | --- | --- |
-| The base to move as little as possible, the arm to do the rest, and the fastest search | `whole_body_weight_rest` 0.0 |
+| The nearest usable base pose, the arm to do the rest, and the fastest search | `whole_body_weight_rest`, `whole_body_weight_arm_joints` and `whole_body_weight_lift` 0.0 |
 | The base to turn less | `whole_body_weight_base_yaw` 0.3 |
+| The robot to face the target more squarely, for the head camera | `whole_body_weight_facing` 3.0 |
 | The arm to move less, and the base a little more | `whole_body_weight_arm_joints` 0.1 on every joint |
 | One joint to move less, such as the shoulder (joint1) | A weight on that joint alone: `[0.3, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]` |
 | The lift to stay near its height. It moves at 0.03 m/s, so it often sets the duration of the motion | `whole_body_weight_lift` 3.0 |
@@ -902,15 +917,15 @@ arm only). To change a default, add the value to the commander's `parameters` in
 The commander logs the choice of every goal that moves the base:
 
 ```text
-Whole-body goal on whole_body_left: candidate 1 of 8 usable, cost 2.287 (base 1.101 m 0.505 rad, lift 0.205 m, arm 4.445 rad, 3.953 rad from rest state 'rest_pose')
+Whole-body goal on whole_body_left: candidate 1 of 8 usable, cost 2.287 (base 1.101 m 0.505 rad, facing 0.612 rad off the target, lift 0.205 m, arm 4.445 rad, 3.953 rad from rest state 'rest_pose')
 ```
 
 `candidate 1` is the first base pose planned to, and `8 usable` the number of usable
 poses held up to then: with the defaults the search usually fills all
 `whole_body_candidates` before it picks one. The numbers in brackets are the
-unweighted motion of that candidate, so they show what a weight would trade. Here the
-cost is the base travel plus 0.3 times the distance from `rest_pose`. With
-`whole_body_weight_rest` 0.0, the search stops at the first usable pose and logs
+unweighted motion of that candidate, so they show what a weight would trade. With only
+the base terms weighted (`whole_body_weight_rest`, `whole_body_weight_arm_joints` and
+`whole_body_weight_lift` 0.0), the search stops at the first usable pose and logs
 `candidate 1 of 1 usable`.
 
 An arm weight keeps the arm near the posture the last goal left it in, not near a
@@ -920,17 +935,23 @@ where it started from `home` left the arm 7.2 rad from `home`. The rest weight i
 keeps goal postures near `whole_body_rest_state`.
 
 !!! warning "Weights cost planning time"
-    The commander solves IK at the sampled poses in order of base cost. When only
-    `whole_body_weight_base_xy` and `whole_body_weight_base_yaw` are set, the first
-    usable pose is the cheapest, and the search stops there. A weight on the lift, the
+    The commander solves IK at the sampled poses in order of base cost: base travel,
+    base turn, and facing, which depend on the base pose alone. When only
+    `whole_body_weight_base_xy`, `whole_body_weight_base_yaw`, and
+    `whole_body_weight_facing` are set, the first usable pose is the cheapest, and the
+    search stops there. A weight on the lift, the
     arm joints, or the rest posture can make a later pose cheaper, so the commander
     keeps solving until no later pose can beat the cheapest it found, or it holds
-    `whole_body_candidates` usable ones. The default rest weight does this on every
-    goal that moves the base. In the benchmark below a goal took about 2.0 s, with about
-    30 IK calls. `whole_body_candidates` 4 gives back 0.4 s and about 30 percent of the
-    posture gain. `whole_body_weight_rest` 0.0 gives back 0.9 s. With
-    `whole_body_rest_state` `home` as well, a goal takes about 0.9 s and 8 IK calls, as
-    before `rest_pose`.
+    `whole_body_candidates` usable ones. The weights of `commander.launch.py` do this
+    on every goal that moves the base, and so does the node's default rest weight. In
+    the 2026-11-17 benchmark below, with the node's defaults, where the rest weight is
+    the only joint weight, a goal took about 2.0 s, with about 30 IK calls.
+    `whole_body_candidates` 4 gave back 0.4 s and about 30 percent of the posture gain.
+    `whole_body_weight_rest` 0.0 gave back 0.9 s. With `whole_body_rest_state` `home`
+    as well, a goal took about 0.9 s and 8 IK calls, as before `rest_pose`. Under
+    `commander.launch.py`, the search stops at the first usable pose only with
+    `whole_body_weight_rest`, `whole_body_weight_arm_joints` and
+    `whole_body_weight_lift` all 0.0.
 
 Weights only rank base poses. A goal the arm reaches from where the robot stands
 never moves the base, whatever the weights. For such a goal the commander first solves
@@ -952,11 +973,54 @@ pixi run ros2 launch openarm_bimanual_moveit_config run_planning_benchmark.launc
 ```
 
 Presets are separated by `;`. Each is a name followed by `key=value` pairs:
-`base_xy`, `base_yaw`, `lift`, `rest_state`, `candidates`, and `arm` and
+`base_xy`, `base_yaw`, `facing`, `lift`, `rest_state`, `candidates`, and `arm` and
 `rest`, each with one value for all seven joints or seven values separated by `/`
-(`arm=0.3/0/0/0/0/0/0`). Keys left out keep the commander's defaults. The console
+(`arm=0.3/0/0/0/0/0/0`). Keys left out keep the node's defaults, not those of
+`commander.launch.py`, so give every weight to compare against the launch file. The console
 prints the mean motion of each preset over the goals it reached, and the JSON file
 has the motion and cost of every goal.
+
+??? info "Results of 2026-11-22: facing weights"
+    `scenes:=boxes,octomap:0.03 wb_clearances:=3,15`, 0.03 m padding on every arm link,
+    `RRTConnectWholeBody` with 4 attempts, the idle arm in `home` and in `standby`. The
+    18 targets 0.03 m above the table failed in every preset, as the padding results
+    above predict. The tables average the 36 goals 0.15 m above it, which every preset
+    reached, all with a base move. "Before 2026-11-22" is the launch file's previous
+    weights. The other rows keep the current launch file's weights and change only
+    `facing`. Facing is the angle between the base's final heading and the target.
+
+    `scenes:=boxes`:
+
+    | Preset | Median time | Base travel | Base turn | Facing | Lift travel | Arm motion | From the rest state |
+    | --- | --- | --- | --- | --- | --- | --- | --- |
+    | Before 2026-11-22 | 1.36 s | 0.61 m | 0.65 rad | 47° | 0.076 m | 4.35 rad | 3.74 rad |
+    | `facing=0` | 1.41 s | 0.62 m | 0.66 rad | 45° | 0.069 m | 4.53 rad | 3.90 rad |
+    | `facing=0.3` | 1.77 s | 0.68 m | 0.46 rad | 31° | 0.044 m | 4.86 rad | 3.95 rad |
+    | `facing=0.5`, the launch file's | 1.76 s | 0.67 m | 0.42 rad | 30° | 0.039 m | 4.93 rad | 4.00 rad |
+    | `facing=1.0` | 1.74 s | 0.67 m | 0.41 rad | 28° | 0.039 m | 4.88 rad | 4.12 rad |
+    | `facing=3.0` | 1.71 s | 0.67 m | 0.33 rad | 19° | 0.062 m | 4.91 rad | 4.36 rad |
+
+    `scenes:=octomap:0.03`:
+
+    | Preset | Median time | Base travel | Base turn | Facing | Lift travel | Arm motion | From the rest state |
+    | --- | --- | --- | --- | --- | --- | --- | --- |
+    | Before 2026-11-22 | 1.47 s | 0.62 m | 0.67 rad | 49° | 0.077 m | 4.23 rad | 3.68 rad |
+    | `facing=0` | 1.62 s | 0.63 m | 0.70 rad | 47° | 0.077 m | 4.42 rad | 3.78 rad |
+    | `facing=0.3` | 1.72 s | 0.67 m | 0.48 rad | 30° | 0.046 m | 4.82 rad | 4.00 rad |
+    | `facing=0.5`, the launch file's | 1.90 s | 0.68 m | 0.47 rad | 29° | 0.048 m | 4.82 rad | 4.03 rad |
+    | `facing=1.0` | 1.91 s | 0.68 m | 0.45 rad | 27° | 0.037 m | 4.92 rad | 4.14 rad |
+    | `facing=3.0` | 1.82 s | 0.67 m | 0.33 rad | 19° | 0.062 m | 4.98 rad | 4.37 rad |
+
+    - Any facing weight from 0.3 up brings the target from about 47° to about 30° off
+      the heading. Above that it gains little until 3.0, which reaches 19° but ends
+      the arm 0.3 rad further from `rest_pose` and moves the lift more.
+    - With facing, the base turns about 0.2 rad less and travels 5 cm more, and the
+      lift moves 3 cm less.
+    - The arm moves about 0.4 rad more than at `facing=0`, and the median goal takes
+      about 30 IK calls instead of 22. At about 50 ms per call, those are the extra
+      0.3 s.
+    - The 0.3, 0.5 and 1.0 rows ran in a second benchmark process on other CPUs. IK
+      calls took the same 50 ms in both.
 
 ??? info "Results of 2026-11-21: the launch file's weights"
     `scenes:=boxes`, the 18 whole-body targets from 1 m before the table, with the idle
@@ -1175,14 +1239,15 @@ take effect on the next goal. `base_mode` is read once, at startup.
 | `whole_body_goal_joint_tolerance` | `0.001` | Joint tolerance of the goal |
 | `whole_body_execution_margin` | `15.0` | Seconds added to 1.5 times the planned duration for the execution deadline, on the node's clock |
 | `whole_body_rest_state` | `rest_pose` | Named state of both `left_arm_lift` and `right_arm_lift`: the IK seed, and the posture `whole_body_weight_rest` pulls toward. Its lift value is ignored. |
-| `whole_body_weight_base_xy` | `1.0` | Cost per meter of base travel, in a straight line. `commander.launch.py` sets `0.5`. |
+| `whole_body_weight_base_xy` | `1.0` | Cost per meter of base travel, in a straight line. `commander.launch.py` sets `0.2`. |
 | `whole_body_weight_base_yaw` | `0.0` | Cost per radian of base turn |
+| `whole_body_weight_facing` | `0.0` | Cost per radian between the base's heading at the goal and its direction to the target. `commander.launch.py` sets `0.5`. |
 | `whole_body_weight_lift` | `0.0` | Cost per meter of lift travel. `commander.launch.py` sets `2.0`. |
-| `whole_body_weight_arm_joints` | seven `0.0` | Cost per radian of each joint of the reaching arm, joint1 to joint7. `commander.launch.py` sets `0.1` on joint1 to joint4. |
-| `whole_body_weight_rest` | `0.3` | Cost per radian between the goal's arm joints and `whole_body_rest_state`: one weight for all seven joints, or seven |
+| `whole_body_weight_arm_joints` | seven `0.0` | Cost per radian of each joint of the reaching arm, joint1 to joint7. `commander.launch.py` sets `[0.5, 0.5, 0.3, 0.15, 0.15, 0.1, 0.1]`. |
+| `whole_body_weight_rest` | `0.3` | Cost per radian between the goal's arm joints and `whole_body_rest_state`: one weight for all seven joints, or seven. `commander.launch.py` sets `[0.7, 0.7, 0.5, 0.3, 0.1, 0.1, 0.1]`. |
 | `whole_body_candidates` | `8` | Most usable base poses the search holds and compares before it plans the cheapest. More can find a cheaper pose, for more IK calls. |
 
-The last seven are explained in [Tune whole-body goals](#tune-whole-body-goals).
+The last eight are explained in [Tune whole-body goals](#tune-whole-body-goals).
 
 A goal the arm reaches alone uses the arm groups' `max_velocity_scaling_factor`
 and `max_acceleration_scaling_factor`. The base limits are `virtual_joint/*` in
@@ -1232,9 +1297,9 @@ and `max_acceleration_scaling_factor`. The base limits are `virtual_joint/*` in
     hand, body turned up to 1 rad away from the hand direction, mirrored for the right
     arm. The second tier is wider, for other hand orientations. Its poses are scored
     only once the first tier has none left that is usable and plans, whatever their
-    cost. So the base often arrives turned
-    away from the target, which matters if the head camera has to see it.
-    `whole_body_weight_base_yaw` reduces the turn.
+    cost. So the base often arrives turned away from the target, which matters if the
+    head camera has to see it. `whole_body_weight_facing` ranks the poses that face the
+    target first, within a tier.
 
     A pose goal at z = 1.05 m often needs the lift at the top. The lift moves at
     0.03 m/s, so it often sets the duration of the whole motion.

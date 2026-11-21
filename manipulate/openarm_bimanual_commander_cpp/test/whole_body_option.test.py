@@ -27,6 +27,9 @@ import whole_body_harness as harness  # noqa: E402
 LATCHED = QoSProfile(
     depth=10, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
 
+# The whole_body_weight_rest that commander.launch.py starts the commander with.
+LAUNCH_REST_WEIGHTS = [0.7, 0.7, 0.5, 0.3, 0.1, 0.1, 0.1]
+
 @pytest.mark.launch_test
 def generate_test_description():
     return LaunchDescription(
@@ -104,6 +107,7 @@ class TestWholeBodyOption(unittest.TestCase):
         cases = (
             ('whole_body_weight_lift', -1.0),
             ('whole_body_weight_base_yaw', math.inf),
+            ('whole_body_weight_facing', -0.5),
             ('whole_body_weight_arm_joints', [1.0] * 6),
             ('whole_body_weight_arm_joints', [1.0] * 6 + [-0.1]),
             ('whole_body_weight_rest', -0.1),
@@ -119,7 +123,7 @@ class TestWholeBodyOption(unittest.TestCase):
                 self.assertIn(name, result.reason)
 
     def test_rest_weight_takes_one_weight_or_one_per_arm_joint(self):
-        self.addCleanup(self.client.set_parameter, 'whole_body_weight_rest', 0.3)
+        self.addCleanup(self.client.set_parameter, 'whole_body_weight_rest', LAUNCH_REST_WEIGHTS)
         for value in (0.3, [0.3] * 4 + [0.0] * 3):
             with self.subTest(value=value):
                 result = self.client.try_set_parameter('whole_body_weight_rest', value)
@@ -128,11 +132,12 @@ class TestWholeBodyOption(unittest.TestCase):
     def test_far_goal_with_weights_and_a_rest_state(self):
         # Each value with the one commander.launch.py starts the commander with.
         settings = {
-            'whole_body_weight_base_xy': (1.0, 0.5),
+            'whole_body_weight_base_xy': (1.0, 0.2),
             'whole_body_weight_lift': (3.0, 2.0),
             'whole_body_weight_base_yaw': (0.2, 0.0),
-            'whole_body_weight_arm_joints': ([0.1] * 7, [0.1] * 4 + [0.0] * 3),
-            'whole_body_weight_rest': (0.2, 0.3),
+            'whole_body_weight_facing': (0.4, 0.5),
+            'whole_body_weight_arm_joints': ([0.1] * 7, [0.5, 0.5, 0.3, 0.15, 0.15, 0.1, 0.1]),
+            'whole_body_weight_rest': (0.2, LAUNCH_REST_WEIGHTS),
             'whole_body_rest_state': ('standby', 'rest_pose'),
             'whole_body_candidates': (4, 8),
         }
@@ -156,11 +161,12 @@ class TestWholeBodyOption(unittest.TestCase):
             time.sleep(0.1)
         self.assertEqual(len(lines), 1, lines)
         match = re.search(
-            r"cost (\S+) \(base (\S+) m (\S+) rad, lift (\S+) m, arm (\S+) rad, (\S+) rad from rest state "
-            r"'standby'\)", lines[0])
+            r"cost (\S+) \(base (\S+) m (\S+) rad, facing (\S+) rad off the target, lift (\S+) m, arm (\S+) rad, "
+            r"(\S+) rad from rest state 'standby'\)", lines[0])
         self.assertIsNotNone(match, lines[0])
-        cost, base_xy, base_yaw, lift, arm, rest = (float(v) for v in match.groups())
-        self.assertAlmostEqual(cost, base_xy + 0.2 * base_yaw + 3.0 * lift + 0.1 * arm + 0.2 * rest, delta=0.005)
+        cost, base_xy, base_yaw, facing, lift, arm, rest = (float(v) for v in match.groups())
+        self.assertAlmostEqual(
+            cost, base_xy + 0.2 * base_yaw + 0.4 * facing + 3.0 * lift + 0.1 * arm + 0.2 * rest, delta=0.005)
 
     def test_no_goal_spins_the_base_near_the_heading_seam(self):
         for heading in (-3.0, -1.5, 1.5, 3.0):

@@ -129,9 +129,10 @@ def generate_launch_description():
                 "wb_presets",
                 default_value="default",
                 description="Whole-body goal settings to compare, separated by ';': a name, then "
-                "key=value words with the keys base_xy, base_yaw, lift, arm and rest (one weight, "
-                "or seven separated by '/'), rest_state and candidates. Example: "
-                "'default;arm_first base_xy=2 arm=0.1 rest=0.2/0.2/0.2/0.2/0/0/0'.",
+                "key=value words with the keys base_xy, base_yaw, lift, facing, arm and rest (one "
+                "weight, or seven separated by '/'), rest_state and candidates. Keys left out keep "
+                "the defaults of whole_body_goal::Weights, not those of commander.launch.py. Example: "
+                "'default;arm_first base_xy=2 arm=0.1 rest=0.2/0.2/0.2/0.2/0/0/0 facing=0.5'.",
             ),
             DeclareLaunchArgument("planning_time", default_value="5.0"),
             DeclareLaunchArgument(

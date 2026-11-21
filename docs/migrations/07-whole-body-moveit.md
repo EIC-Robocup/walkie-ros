@@ -55,6 +55,16 @@ pulling. For day-to-day use, read
   of 288. Arm goals keep `RRTConnect`. `move_group` now loads its OMPL planning plugin
   from the commander package in every `base_mode`, which also offers AIT* and EIT*. See
   [Kinematics, planners, and controllers](../guides/manipulation.md#kinematics-planners-and-controllers).
+- **Changed 2026-11-22:** a new weight, `whole_body_weight_facing`, ranks base poses by
+  how far the robot ends up turned away from the target. `commander.launch.py` now sets
+  it to 0.5, `whole_body_weight_base_xy` to 0.2, and one arm and one rest weight per
+  joint, heavier on the shoulder and elbow. In the planning benchmark the target ended
+  about 30° off the robot's heading instead of 47° to 49°, for 5 to 6 cm more base
+  travel, 0.6 rad more arm motion and about 0.4 s more search per goal. The weights
+  change nothing for a goal the arm reaches without moving the base. An older commander
+  fails at startup on the per-joint rest weight, so build the commander with this
+  launch file. See
+  [Tune whole-body goals](../guides/manipulation.md#tune-whole-body-goals).
 - **Result:** the MuJoCo demo passed all ten steps in the last run here and in six runs of
   three independent checks, and the launch tests pass ([Verification](#verification)). A
   collision monitor stop missed its 0.5 s target in four of seven runs, by up to 0.09 s of

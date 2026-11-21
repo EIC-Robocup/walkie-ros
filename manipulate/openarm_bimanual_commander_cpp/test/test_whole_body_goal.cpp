@@ -17,9 +17,12 @@ namespace
 using whole_body_goal::BasePose;
 using whole_body_goal::BaseSample;
 using whole_body_goal::Joints;
+using whole_body_goal::Position;
 using whole_body_goal::Weights;
 
 const BasePose kOrigin{0.0, 0.0, 0.0};
+// Straight ahead of every sample of line(), which all face along x.
+const Position kTarget{2.0, 0.0};
 
 // Samples on the x axis at the given distances, all in tier 0 unless a tier is given.
 std::vector<BaseSample> line(const std::vector<double> & xs, const std::vector<int> & tiers = {})
@@ -53,7 +56,7 @@ const Joints kCurrent{{"openarm_left_joint1", 0.0}, {"lift_joint", 0.0}};
 const Joints kRest{{"openarm_left_joint1", 0.0}};
 
 // Weight on base travel alone, so the costs in the tests do not depend on the defaults.
-const Weights kBaseOnly{1.0, 0.0, 0.0, {}, {}};
+const Weights kBaseOnly{1.0, 0.0, 0.0, {}, {}, 0.0};
 
 TEST(WholeBodyGoal, ArmJointIndexCoversBothArms)
 {
@@ -70,10 +73,13 @@ TEST(WholeBodyGoal, MeasureSplitsTheMotion)
     const Joints goal{
         {"lift_joint", 0.10}, {"openarm_left_joint2", -0.5}, {"openarm_left_joint4", 1.5}, {"openarm_left_joint5", 0.2}};
     const Joints rest{{"openarm_left_joint2", 0.0}, {"openarm_left_joint4", 2.0}};
-    const auto m = whole_body_goal::measure({0.0, 0.0, 3.0}, {3.0, 4.0, -3.0}, current, goal, rest);
+    const auto m = whole_body_goal::measure({0.0, 0.0, 3.0}, {3.0, 4.0, -3.0}, {3.0, 5.0}, current, goal, rest);
     EXPECT_DOUBLE_EQ(m.base_xy, 5.0);
     // The short way round: from 3 rad to -3 rad is 2 pi - 6 rad.
     EXPECT_NEAR(m.base_yaw, 2.0 * M_PI - 6.0, 1e-12);
+    // The target lies at pi / 2 from the goal base, which heads -3 rad: the short way round
+    // is 3 pi / 2 - 3 rad.
+    EXPECT_NEAR(m.facing, 1.5 * M_PI - 3.0, 1e-12);
     EXPECT_NEAR(m.lift, 0.2, 1e-12);
     EXPECT_DOUBLE_EQ(m.arm[1], 1.0);
     EXPECT_DOUBLE_EQ(m.arm[3], 0.5);
@@ -104,7 +110,7 @@ whole_body_goal::CandidateSearch searchOver(
     const std::vector<BaseSample> & samples, const Weights & w, std::size_t max_candidates = 8,
     const Joints & rest = kRest)
 {
-    return whole_body_goal::CandidateSearch(samples, w, kOrigin, kCurrent, rest, max_candidates);
+    return whole_body_goal::CandidateSearch(samples, w, kOrigin, kTarget, kCurrent, rest, max_candidates);
 }
 
 TEST(WholeBodyGoal, BaseOnlyWeightsTakeTheNearestUsableSampleWithoutExtraIk)
@@ -162,6 +168,36 @@ TEST(WholeBodyGoal, ZeroRestWeightIgnoresThatJointsRestPosture)
     EXPECT_NEAR(first->cost, 0.1, 1e-12);
 }
 
+TEST(WholeBodyGoal, FacingWeightPrefersABasePoseThatFacesTheTarget)
+{
+    // Sample 0.1 is nearer, but turned 1.5 rad away from the target at (2, 0). Sample 0.2
+    // faces it. Each search gets the samples sorted by its own base cost, as
+    // sampleBasePoses sorts them.
+    const BaseSample turned_away{{0.1, 0.0, 1.5}, 0};
+    const BaseSample facing_target{{0.2, 0.0, 0.0}, 0};
+    FakeSolver nearest_solve{{0.0, 0.0}, {}, {}};
+    auto nearest = searchOver({turned_away, facing_target}, kBaseOnly);
+    EXPECT_EQ(handOut(nearest, nearest_solve, 1), (std::vector<double>{0.1}));
+
+    FakeSolver facing_solve{{0.0, 0.0}, {}, {}};
+    Weights w = kBaseOnly;
+    w.facing = 1.0;
+    auto facing = searchOver({facing_target, turned_away}, w);
+    const auto first = facing.next(std::ref(facing_solve));
+    ASSERT_TRUE(first);
+    EXPECT_DOUBLE_EQ(first->base[0], 0.2);
+    EXPECT_NEAR(first->motion.facing, 0.0, 1e-12);
+    EXPECT_NEAR(first->cost, 0.2, 1e-12);
+    // The turned-away sample's base cost alone, 1.6, is above 0.2, so it is not solved
+    // until the next candidate is asked for.
+    EXPECT_EQ(facing_solve.called, (std::vector<double>{0.2}));
+    const auto second = facing.next(std::ref(facing_solve));
+    ASSERT_TRUE(second);
+    EXPECT_NEAR(second->motion.facing, 1.5, 1e-12);
+    EXPECT_NEAR(second->cost, 0.1 + 1.5, 1e-12);
+    EXPECT_EQ(facing_solve.called, (std::vector<double>{0.2, 0.1}));
+}
+
 TEST(WholeBodyGoal, FailedPlanResumesTheSearchAgainstTheCheapestHeldCandidate)
 {
     // Base costs 0.1, 0.2, 0.3 and totals 2.1, 0.2, 0.3. Sample 0.3 is not solved at
@@ -215,14 +251,17 @@ TEST(WholeBodyGoal, SamplesAreSortedByBaseCostWithinEachTier)
     std::mt19937 rng(3);
     Weights w = kBaseOnly;
     w.base_yaw = 0.5;
+    w.facing = 0.3;
     const BasePose from{0.2, -0.1, 0.4};
-    const auto samples = whole_body_goal::sampleBasePoses(1.5, 0.0, 1.0, 0.0, from, 0.05, 0.2, w, rng);
+    const Position target{1.5, 0.0};
+    const auto samples = whole_body_goal::sampleBasePoses(target[0], target[1], 1.0, 0.0, from, 0.05, 0.2, w, rng);
     ASSERT_EQ(samples.size(), 80u);
     for (std::size_t i = 0; i < samples.size(); ++i) {
         EXPECT_EQ(samples[i].tier, i < 40 ? 0 : 1);
         if (i > 0 && samples[i].tier == samples[i - 1].tier) {
             EXPECT_LE(
-                whole_body_goal::baseCost(w, from, samples[i - 1].pose), whole_body_goal::baseCost(w, from, samples[i].pose));
+                whole_body_goal::baseCost(w, from, samples[i - 1].pose, target),
+                whole_body_goal::baseCost(w, from, samples[i].pose, target));
         }
     }
 }

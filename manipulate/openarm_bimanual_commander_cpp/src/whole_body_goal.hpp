@@ -4,8 +4,9 @@
 //
 // A candidate is a sampled base pose with an IK solution of the arm and the lift. Its
 // cost is a weighted sum of how far the base, the lift and each arm joint move from the
-// current state, plus how far the arm ends from a rest posture. See "Tune whole-body
-// goals" in docs/guides/manipulation.md.
+// current state, how far the arm ends from a rest posture, and how far the base ends up
+// turned away from the target. See "Tune whole-body goals" in
+// docs/guides/manipulation.md.
 
 #pragma once
 
@@ -23,6 +24,7 @@
 namespace whole_body_goal
 {
 using BasePose = std::array<double, 3>;  // x, y, yaw in map
+using Position = std::array<double, 2>;  // x, y in map
 using Joints = std::map<std::string, double>;
 
 constexpr std::size_t kArmJoints = 7;
@@ -36,6 +38,8 @@ inline constexpr std::size_t kDefaultCandidates = 8;
 // radian for the others. arm[i] is joint i + 1 of the reaching arm. rest[i] is per radian
 // between joint i + 1 and the rest posture. In the planning benchmark, rest weights from
 // 0.2 to 0.5 on every joint ended goals equally near rest_pose, and 0.1 less near.
+// facing is per radian between the base's heading at the goal and its bearing to the
+// target, which keeps the target in front of the robot and its head camera.
 struct Weights
 {
     double base_xy{1.0};
@@ -43,6 +47,7 @@ struct Weights
     double lift{0.0};
     std::array<double, kArmJoints> arm{};
     std::array<double, kArmJoints> rest{0.3, 0.3, 0.3, 0.3, 0.3, 0.3, 0.3};
+    double facing{0.0};
 };
 
 inline double sum(const std::array<double, kArmJoints> & values)
@@ -60,6 +65,7 @@ struct Motion
     double lift{0.0};
     std::array<double, kArmJoints> arm{};
     std::array<double, kArmJoints> rest{};  // each arm joint's distance from the rest posture
+    double facing{0.0};                     // the base's heading at the goal off its bearing to the target
 
     double armTotal() const { return sum(arm); }
     double restTotal() const { return sum(rest); }
@@ -92,19 +98,28 @@ inline int armJointIndex(const std::string & name)
     return -1;
 }
 
-inline double baseCost(const Weights & w, const BasePose & from, const BasePose & to)
+// The angle from the base's heading to its bearing to the target, 0 to pi.
+inline double facingError(const BasePose & base, const Position & target)
+{
+    return std::abs(std::remainder(std::atan2(target[1] - base[1], target[0] - base[0]) - base[2], 2.0 * M_PI));
+}
+
+// The cost terms that depend on the base pose alone.
+inline double baseCost(const Weights & w, const BasePose & from, const BasePose & to, const Position & target)
 {
     return w.base_xy * std::hypot(to[0] - from[0], to[1] - from[1]) +
-           w.base_yaw * std::abs(std::remainder(to[2] - from[2], 2.0 * M_PI));
+           w.base_yaw * std::abs(std::remainder(to[2] - from[2], 2.0 * M_PI)) + w.facing * facingError(to, target);
 }
 
 // Joints missing from `current` or `rest` count as no motion.
 inline Motion measure(
-    const BasePose & from, const BasePose & to, const Joints & current, const Joints & goal, const Joints & rest)
+    const BasePose & from, const BasePose & to, const Position & target, const Joints & current, const Joints & goal,
+    const Joints & rest)
 {
     Motion m;
     m.base_xy = std::hypot(to[0] - from[0], to[1] - from[1]);
     m.base_yaw = std::abs(std::remainder(to[2] - from[2], 2.0 * M_PI));
+    m.facing = facingError(to, target);
     for (const auto & [name, value] : goal) {
         const auto now = current.find(name);
         const double moved = now == current.end() ? 0.0 : std::abs(value - now->second);
@@ -123,7 +138,7 @@ inline Motion measure(
 
 inline double cost(const Weights & w, const Motion & m)
 {
-    double total = w.base_xy * m.base_xy + w.base_yaw * m.base_yaw + w.lift * m.lift;
+    double total = w.base_xy * m.base_xy + w.base_yaw * m.base_yaw + w.facing * m.facing + w.lift * m.lift;
     for (std::size_t i = 0; i < kArmJoints; ++i) total += w.arm[i] * m.arm[i] + w.rest[i] * m.rest[i];
     return total;
 }
@@ -169,8 +184,9 @@ inline std::vector<BaseSample> sampleBasePoses(
                   std::remainder(yaw, 2.0 * M_PI)},
                  static_cast<int>(t)});
         }
+        const Position target{goal_x, goal_y};
         std::stable_sort(samples.begin() + first, samples.end(), [&](const BaseSample & a, const BaseSample & b) {
-            return baseCost(w, from, a.pose) < baseCost(w, from, b.pose);
+            return baseCost(w, from, a.pose, target) < baseCost(w, from, b.pose, target);
         });
     }
     return samples;
@@ -191,11 +207,12 @@ class CandidateSearch
 {
 public:
     CandidateSearch(
-        std::vector<BaseSample> samples, const Weights & w, const BasePose & from, Joints current, Joints rest,
-        std::size_t max_candidates)
+        std::vector<BaseSample> samples, const Weights & w, const BasePose & from, const Position & target,
+        Joints current, Joints rest, std::size_t max_candidates)
     : samples_(std::move(samples)),
       w_(w),
       from_(from),
+      target_(target),
       current_(std::move(current)),
       rest_(std::move(rest)),
       max_candidates_(std::max<std::size_t>(1, max_candidates))
@@ -209,14 +226,15 @@ public:
     {
         while (next_ < samples_.size() && held_.size() < max_candidates_) {
             const BaseSample & sample = samples_[next_];
-            if (!held_.empty() && (sample.tier != tier_ || baseCost(w_, from_, sample.pose) >= cheapest()->cost)) {
+            if (!held_.empty() &&
+                (sample.tier != tier_ || baseCost(w_, from_, sample.pose, target_) >= cheapest()->cost)) {
                 break;
             }
             ++next_;
             Joints joints;
             if (!solve(sample.pose, joints)) continue;
             Candidate candidate{sample.pose, std::move(joints), {}, 0.0};
-            candidate.motion = measure(from_, sample.pose, current_, candidate.joints, rest_);
+            candidate.motion = measure(from_, sample.pose, target_, current_, candidate.joints, rest_);
             candidate.cost = cost(w_, candidate.motion);
             tier_ = sample.tier;
             held_.push_back(std::move(candidate));
@@ -240,6 +258,7 @@ private:
     std::vector<BaseSample> samples_;
     Weights w_;
     BasePose from_;
+    Position target_;
     Joints current_;
     Joints rest_;
     std::size_t max_candidates_;

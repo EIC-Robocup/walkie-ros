@@ -731,7 +731,9 @@ WholeBodyOutcome wholeBodyGoal(
     if (outcome.ok) {
       out.result = "arm_only";
       out.path = outcome;
-      out.motion = whole_body_goal::measure(base, base, current_joints, groupJoints(solution, arm), preset.rest);
+      out.motion = whole_body_goal::measure(
+          base, base, {goal.translation().x(), goal.translation().y()}, current_joints, groupJoints(solution, arm),
+          preset.rest);
       out.cost = whole_body_goal::cost(preset.weights, out.motion);
       out.total_ms = msSince(t0);
       return out;
@@ -769,7 +771,8 @@ WholeBodyOutcome wholeBodyGoal(
   const int max_plan_attempts = 5;
   int planned = 0;
   whole_body_goal::CandidateSearch search(
-      samples, preset.weights, base, current_joints, preset.rest, preset.candidates);
+      samples, preset.weights, base, {goal.translation().x(), goal.translation().y()}, current_joints, preset.rest,
+      preset.candidates);
   while (planned < max_plan_attempts) {
     const auto candidate = search.next(usable);
     if (!candidate) break;
@@ -897,9 +900,9 @@ bool parseJointWeights(const std::string & value, std::array<double, whole_body_
 }
 
 // --wb-presets: presets separated by ';', each a name and then key=value words. The keys
-// are base_xy, base_yaw, lift, arm and rest (one weight for all seven arm joints, or seven
-// separated by '/'), rest_state and candidates. Keys left out keep the commander's
-// defaults.
+// are base_xy, base_yaw, lift, facing, arm and rest (one weight for all seven arm joints,
+// or seven separated by '/'), rest_state and candidates. Keys left out keep the defaults
+// of whole_body_goal::Weights, which are not those of commander.launch.py.
 bool parsePresets(
     const std::string & text, const moveit::core::JointModelGroup * arm, std::vector<WbPreset> & presets,
     std::string & error)
@@ -917,6 +920,7 @@ bool parsePresets(
         if (key == "base_xy") preset.weights.base_xy = std::stod(value);
         else if (key == "base_yaw") preset.weights.base_yaw = std::stod(value);
         else if (key == "lift") preset.weights.lift = std::stod(value);
+        else if (key == "facing") preset.weights.facing = std::stod(value);
         else if (key == "rest_state") preset.rest_state = value;
         else if (key == "candidates") {
           const long count = std::stol(value);
@@ -940,7 +944,7 @@ bool parsePresets(
       }
     }
     const auto & w = preset.weights;
-    std::vector<double> all = {w.base_xy, w.base_yaw, w.lift};
+    std::vector<double> all = {w.base_xy, w.base_yaw, w.lift, w.facing};
     all.insert(all.end(), w.arm.begin(), w.arm.end());
     all.insert(all.end(), w.rest.begin(), w.rest.end());
     if (!std::all_of(all.begin(), all.end(), [](double v) { return std::isfinite(v) && v >= 0.0; })) {
@@ -1577,7 +1581,7 @@ int run(int argc, char ** argv)
       for (const auto & other : other_arms) for (const int reseeds : reseed_passes) for (const auto & preset : wb_presets) {
         const auto current = homeState(model, {0.55, 0.0, 0.0}, other);
         std::map<std::string, int> results;
-        std::vector<double> total_ms, ik_ms, plan_ms, base_xy, lift, arm_moved, rest;
+        std::vector<double> total_ms, ik_ms, plan_ms, base_xy, facing, lift, arm_moved, rest;
         std::printf(
             "whole_body right arm %s, reseeds %d, preset %s\n", other.c_str(), reseeds, preset.name.c_str());
         for (std::size_t index = 0; index < wb_targets.size(); ++index) {
@@ -1598,6 +1602,7 @@ int run(int argc, char ** argv)
           const bool reached = out.result == "arm_only" || out.result == "base_moved";
           if (reached) {
             base_xy.push_back(m.base_xy);
+            facing.push_back(m.facing);
             lift.push_back(m.lift);
             arm_moved.push_back(m.armTotal());
             rest.push_back(m.restTotal());
@@ -1617,7 +1622,7 @@ int run(int argc, char ** argv)
                << ",\"hand\":" << quote(p.hand) << ",\"hand_path\":" << p.hand_path
                << ",\"hand_straight\":" << p.hand_straight << ",\"waypoints\":" << p.waypoints
                << ",\"cost\":" << out.cost << ",\"base_xy\":" << m.base_xy << ",\"base_yaw\":" << m.base_yaw
-               << ",\"lift\":" << m.lift << ",\"arm\":" << m.armTotal() << ",\"rest\":" << m.restTotal()
+               << ",\"facing\":" << m.facing << ",\"lift\":" << m.lift << ",\"arm\":" << m.armTotal() << ",\"rest\":" << m.restTotal()
                << ",\"rejections\":" << mapJson(out.rejections) << "}";
           first_wb = false;
           std::printf(
@@ -1626,8 +1631,8 @@ int run(int argc, char ** argv)
               out.samples_tried, out.samples_with_ik, out.samples_clear);
           if (reached) {
             std::printf(
-                " | base %.2f m %.2f rad, lift %.3f m, arm %.2f rad, rest %.2f rad, cost %.2f", m.base_xy, m.base_yaw,
-                m.lift, m.armTotal(), m.restTotal(), out.cost);
+                " | base %.2f m %.2f rad, facing %.2f rad, lift %.3f m, arm %.2f rad, rest %.2f rad, cost %.2f",
+                m.base_xy, m.base_yaw, m.facing, m.lift, m.armTotal(), m.restTotal(), out.cost);
             std::printf(
                 "\n    path: base %.2f m (off line %.2f), turn %.2f rad, joints %.2f for %.2f straight, overshoot "
                 "%.2f (max %.2f %s), hand %.2f m for %.2f straight",
@@ -1643,9 +1648,9 @@ int run(int argc, char ** argv)
           return v.empty() ? 0.0 : std::accumulate(v.begin(), v.end(), 0.0) / static_cast<double>(v.size());
         };
         std::printf(
-            "  summary:%s | %.0f ms median, %.0f max | mean of reached goals: base %.2f m, lift %.3f m, arm %.2f "
-            "rad, rest %.2f rad\n",
-            tally.c_str(), t.median, t.max, mean(base_xy), mean(lift), mean(arm_moved), mean(rest));
+            "  summary:%s | %.0f ms median, %.0f max | mean of reached goals: base %.2f m, facing %.2f rad, lift "
+            "%.3f m, arm %.2f rad, rest %.2f rad\n",
+            tally.c_str(), t.median, t.max, mean(base_xy), mean(facing), mean(lift), mean(arm_moved), mean(rest));
       }
       json << "]";
     }
