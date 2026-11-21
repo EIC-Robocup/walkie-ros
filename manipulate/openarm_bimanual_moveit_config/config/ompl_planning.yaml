@@ -140,13 +140,22 @@ both_arms_lift:
     - BKPIECE
     - BITstar
     - TRRT
+# The whole-body groups list RRTConnect and RRTstar, an optimizing planner that
+# may find a shorter base path. The commander selects one with
+# whole_body_planner_id. RRTstar uses the whole planning time even after it finds
+# a path, so lower whole_body_planning_time when selecting it. For any other name,
+# MoveIt logs a warning and plans with RRTConnect. BITstar is left out: MoveIt
+# 2.12.4 does not register it ("Unknown planner: 'geometric::BITstar'"), so every
+# plan with it fails.
 whole_body_left:
   longest_valid_segment_fraction: 0.003
   default_planner_config: RRTConnect
   planner_configs:
     - RRTConnect
+    - RRTstar
 whole_body_right:
   longest_valid_segment_fraction: 0.003
   default_planner_config: RRTConnect
   planner_configs:
     - RRTConnect
+    - RRTstar

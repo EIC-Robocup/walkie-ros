@@ -1160,7 +1160,7 @@ take effect on the next goal. `base_mode` is read once, at startup.
 | Parameter | Default | Meaning |
 | --- | --- | --- |
 | `base_mode` | `fixed` | `fixed`, `map`, or `whole_body`, see [Choose the base model](#choose-the-base-model) |
-| `whole_body_planner_id` | `RRTConnect` | OMPL planner of a whole-body goal |
+| `whole_body_planner_id` | `RRTConnect` | OMPL planner of a whole-body goal, and of its arm-only first try. The `whole_body_*` groups list `RRTConnect` and `RRTstar`. For any other name, MoveIt logs a warning and plans the whole-body part with RRTConnect. `RRTstar` uses the whole planning time even after it finds a path, so lower `whole_body_planning_time` when you pick it. |
 | `whole_body_planning_time` | `5.0` | Planning time per sampled base pose, in seconds. The first 2 s at most go to the small box, see below. |
 | `whole_body_velocity_scaling` | `1.0` | Velocity scaling of a plan that moves the base, in (0, 1] |
 | `whole_body_acceleration_scaling` | `1.0` | Acceleration scaling of a plan that moves the base, in (0, 1] |
@@ -1501,7 +1501,9 @@ Named states, for `go_to_home` and for the MoveIt RViz panel:
 
 ??? info "OMPL planners and collision-check density"
     `config/ompl_planning.yaml` configures the planners RRTConnect, RRT,
-    RRTstar, BKPIECE, BITstar, and TRRT.
+    RRTstar, BKPIECE, BITstar, and TRRT. MoveIt 2.12.4 does not register
+    BITstar: a plan that selects it logs `Unknown planner: 'geometric::BITstar'`
+    and fails. The arm groups still list it.
 
     Every arm group sets `longest_valid_segment_fraction: 0.003`. This value
     controls how densely OMPL checks for collisions along each motion segment.
@@ -1509,9 +1511,21 @@ Named states, for `go_to_home` and for the MoveIt RViz panel:
     obstacles between checked points. A smaller value is safer and costs more
     planning time.
 
-    The `whole_body_*` groups use the same value and RRTConnect. They have no IK
+    The `whole_body_*` groups use the same value. They list RRTConnect, their
+    default, and the optimizing planner RRTstar, which the commander's
+    `whole_body_planner_id` selects. They have no IK
     solver of their own: the commander solves IK on the `*_arm_lift` group with the
     base held at a sampled pose.
+
+    In the planning benchmark's 72 whole-body goals (`scenes:=boxes,octomap:0.03
+    wb_clearances:=15`, 3 cm padding on every arm link, the weights of
+    `commander.launch.py`), both planners reached every goal. RRTConnect took
+    1.6 s per goal at the median and 2.2 s at the 90th percentile. RRTstar with
+    the 5 s planning time took 3.7 s and 11.5 s, because it uses the whole 2 s of
+    the small box and fails there more often. It made the median base path no
+    shorter. It cut the longest detour from 1.13 m to 0.13 m; RRTConnect had one
+    detour over 0.2 m in 72 goals. RRTstar with a 2 s planning time was as slow
+    and had a 0.73 m detour.
 
 ??? info "Controllers and their actions"
     | Controller | Action | Joints |
