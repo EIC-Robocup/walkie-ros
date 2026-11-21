@@ -1082,8 +1082,9 @@ pixi run ros2 run openarm_bimanual_commander_cpp whole_body_base_follower --ros-
 
 - Under `map` and `whole_body`, `moveit_only.launch.py` waits for
   `map` to `base_footprint` before it starts `move_group`.
-- `base_mode:=whole_body` needs `openarm_bimanual_commander_cpp` built, also for
-  `move_group`, because the `UnwrapPlanarHeading` plugin lives in that package.
+- `move_group` needs `openarm_bimanual_commander_cpp` built under every `base_mode`,
+  because its OMPL planning plugin, `InformedTreesPlanner`, lives in that package.
+  Under `whole_body` it also loads the `UnwrapPlanarHeading` adapter from there.
 - The octomap keeps the whole room in `map`, so it needs a working localization. A
   stale or jumping `map` to `odom` leaves ghost obstacles.
 - The follower takes goals only while the commander is running, and stops the base
@@ -1160,7 +1161,7 @@ take effect on the next goal. `base_mode` is read once, at startup.
 | Parameter | Default | Meaning |
 | --- | --- | --- |
 | `base_mode` | `fixed` | `fixed`, `map`, or `whole_body`, see [Choose the base model](#choose-the-base-model) |
-| `whole_body_planner_id` | `RRTConnect` | OMPL planner of a whole-body goal, and of its arm-only first try. The `whole_body_*` groups list `RRTConnect` and `RRTstar`. For any other name, MoveIt logs a warning and plans the whole-body part with RRTConnect. `RRTstar` uses the whole planning time even after it finds a path, so lower `whole_body_planning_time` when you pick it. |
+| `whole_body_planner_id` | `RRTConnect` | OMPL planner of a whole-body goal, and of its arm-only first try. The `whole_body_*` groups list `RRTConnect`, `RRTstar`, `AITstar`, and `EITstar`, and so do `left_arm_lift` and `right_arm_lift`, where the arm-only try plans. For any other name, MoveIt logs a warning and plans the whole-body part with RRTConnect. The last three use the whole planning time even after they find a path, so lower `whole_body_planning_time` when you pick one. |
 | `whole_body_planning_time` | `5.0` | Planning time per sampled base pose, in seconds. The first 2 s at most go to the small box, see below. |
 | `whole_body_velocity_scaling` | `1.0` | Velocity scaling of a plan that moves the base, in (0, 1] |
 | `whole_body_acceleration_scaling` | `1.0` | Acceleration scaling of a plan that moves the base, in (0, 1] |
@@ -1500,10 +1501,14 @@ Named states, for `go_to_home` and for the MoveIt RViz panel:
     comments.
 
 ??? info "OMPL planners and collision-check density"
-    `config/ompl_planning.yaml` configures the planners RRTConnect, RRT,
-    RRTstar, BKPIECE, BITstar, and TRRT. MoveIt 2.12.4 does not register
-    BITstar: a plan that selects it logs `Unknown planner: 'geometric::BITstar'`
-    and fails. The arm groups still list it.
+    `config/ompl_planning.yaml` configures the planners RRTConnect,
+    RRT, RRTstar, BKPIECE, AITstar, EITstar, and TRRT. Its
+    planning plugin is `openarm_bimanual_commander_cpp/InformedTreesPlanner`:
+    MoveIt's `ompl_interface/OMPLPlanner` plus the OMPL planners MoveIt 2.12.4
+    does not register, which otherwise fail with `Unknown planner`. Of those, only
+    AITstar and EITstar are listed. BITstar and AORRTC each crashed the planning
+    benchmark once, which in `move_group` takes MoveIt down (OMPL issues 1317 and
+    1420), and AORRTC failed 60 to 70 percent of whole-body goals.
 
     Every arm group sets `longest_valid_segment_fraction: 0.003`. This value
     controls how densely OMPL checks for collisions along each motion segment.
@@ -1512,20 +1517,23 @@ Named states, for `go_to_home` and for the MoveIt RViz panel:
     planning time.
 
     The `whole_body_*` groups use the same value. They list RRTConnect, their
-    default, and the optimizing planner RRTstar, which the commander's
+    default, and the optimizing
+    planners RRTstar, AITstar, and EITstar, which the commander's
     `whole_body_planner_id` selects. They have no IK
     solver of their own: the commander solves IK on the `*_arm_lift` group with the
     base held at a sampled pose.
 
     In the planning benchmark's 72 whole-body goals (`scenes:=boxes,octomap:0.03
     wb_clearances:=15`, 3 cm padding on every arm link, the weights of
-    `commander.launch.py`), both planners reached every goal. RRTConnect took
+    `commander.launch.py`), RRTConnect and RRTstar reached every goal. RRTConnect took
     1.6 s per goal at the median and 2.2 s at the 90th percentile. RRTstar with
     the 5 s planning time took 3.7 s and 11.5 s, because it uses the whole 2 s of
     the small box and fails there more often. It made the median base path no
     shorter. It cut the longest detour from 1.13 m to 0.13 m; RRTConnect had one
     detour over 0.2 m in 72 goals. RRTstar with a 2 s planning time was as slow
-    and had a 0.73 m detour.
+    and had a 0.73 m detour. EITstar took 3.5 s
+    for the same motion as RRTConnect, and on arm pose goals at 5 s it gave
+    motions 1 s longer and missed 3 of 32 goals with boxes.
 
 ??? info "Controllers and their actions"
     | Controller | Action | Joints |
@@ -1867,7 +1875,7 @@ goal states by IK from random seeds, and many of those solutions put the lift be
 | --- | --- | --- |
 | `moveit_only.launch.py` in Gazebo builds no octomap | The default `point_cloud_topic` is the filtered cloud, which only the real robot publishes | Pass `point_cloud_topic:=/zed_head/zed_node/point_cloud/cloud_registered` |
 | `*_lift` plans fail to execute on the real robot | Nothing serves `lift_controller/follow_joint_trajectory`: the lift homing node is not running, or runs with `mock:=true` | Start `lift_homing.launch.py` without `mock`, or plan with `left_arm`, `right_arm`, or `both_arms` |
-| `move_group` cannot load `openarm_bimanual_commander_cpp/UnwrapPlanarHeading` | `base_mode:=whole_body` needs the plugin from the commander package | `pixi run build-pkg openarm_bimanual_commander_cpp` |
+| `move_group` cannot load `openarm_bimanual_commander_cpp/InformedTreesPlanner` or `openarm_bimanual_commander_cpp/UnwrapPlanarHeading` | Its OMPL planning plugin, and under `base_mode:=whole_body` the heading adapter, come from the commander package | `pixi run build-pkg openarm_bimanual_commander_cpp` |
 | The log says `Clearing the octomap: the current state touches voxels at ...` | A stale voxel lies inside the robot. The commander cleared the octree, see `Repairs before a plan` under [whole-body goals](#whole-body-goals) | Nothing, if it is rare. If it repeats, check localization and the self-filter. |
 | RViz does not start from a launch file that includes `nav_mujoco_omnibot.launch.py` with `use_rviz:=false` | An include's launch arguments stay set after it, so a later include reads the same `false` | Wrap the include in a `GroupAction`, as `whole_body_demo.launch.py` does |
 | RViz logs `moveit.core.dynamics_solver: Group 'whole_body_left' does not have a parent link` at ERROR | The group starts at the planar joint from `map`, so it has no parent link. RViz's plan display builds a dynamics solver for it. | Nothing. Plans and execution were not affected in the MuJoCo runs. |

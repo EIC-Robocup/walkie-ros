@@ -85,6 +85,32 @@ install(TARGETS unwrap_planar_heading
   RUNTIME DESTINATION bin
 )
 
+# The OMPL planning pipeline's planning plugin: ompl_interface/OMPLPlanner plus
+# BIT*, ABIT*, AIT*, EIT* and AORRTC, which MoveIt 2.12.4 does not register.
+find_package(moveit_planners_ompl REQUIRED)
+# The conda build of moveit_planners_ompl 2.12.4 installs its headers in
+# include/moveit_planners but exports include/moveit_planners_ompl, which does not
+# exist, and CMake refuses an imported target with a missing include directory.
+get_target_property(_ompl_interface_includes moveit_planners_ompl::moveit_ompl_interface INTERFACE_INCLUDE_DIRECTORIES)
+set(_ompl_interface_includes_found "")
+foreach(_dir IN LISTS _ompl_interface_includes)
+  if(NOT EXISTS "${_dir}" AND _dir MATCHES "/moveit_planners_ompl$")
+    string(REGEX REPLACE "/moveit_planners_ompl$" "/moveit_planners" _dir "${_dir}")
+  endif()
+  list(APPEND _ompl_interface_includes_found "${_dir}")
+endforeach()
+set_target_properties(moveit_planners_ompl::moveit_ompl_interface PROPERTIES
+  INTERFACE_INCLUDE_DIRECTORIES "${_ompl_interface_includes_found}")
+add_library(informed_trees_planner SHARED src/informed_trees_planner.cpp)
+target_link_libraries(informed_trees_planner moveit_planners_ompl::moveit_ompl_interface)
+ament_target_dependencies(informed_trees_planner moveit_core pluginlib)
+pluginlib_export_plugin_description_file(moveit_core planner_managers.xml)
+install(TARGETS informed_trees_planner
+  ARCHIVE DESTINATION lib
+  LIBRARY DESTINATION lib
+  RUNTIME DESTINATION bin
+)
+
 add_executable(pick_and_place_isaac src/pick_and_place_isaac.cpp)
 ament_target_dependencies(pick_and_place_isaac
   rclcpp

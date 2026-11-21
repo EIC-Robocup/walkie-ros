@@ -6,11 +6,14 @@
 #
 # `planner_configs` IS defined below. Normally MoveItConfigsBuilder auto-merges
 # the full default planner_configs from ompl_defaults.yaml whenever this file
-# omits them — but BIT* (BITstar) is NOT in those defaults, so the configs must
-# be listed explicitly. Defining our own planner_configs disables the auto-merge,
-# so every planner referenced by a group below is spelled out: the existing
-# RRTConnect/RRT/RRTstar plus the added BKPIECE, BITstar (BIT*), and TRRT — all
-# copied verbatim from ompl_defaults.yaml except BITstar.
+# omits them. Defining our own planner_configs disables the auto-merge, so every
+# planner referenced by a group below is spelled out.
+#
+# The planning plugin is openarm_bimanual_commander_cpp/InformedTreesPlanner:
+# MoveIt's ompl_interface/OMPLPlanner plus OMPL's informed tree planners, which
+# MoveIt 2.12.4 does not register. Of those, AITstar and EITstar are listed.
+# BITstar and AORRTC are not: both crashed move_group in the planning benchmark
+# (ompl#1317, ompl#1420), and AORRTC failed most whole-body goals.
 #
 # SAFETY TUNING — denser path checking:
 #   longest_valid_segment_fraction sets how finely OMPL checks for collisions
@@ -21,7 +24,7 @@
 #   more planning CPU). Drop to 0.002/0.001 for even denser checking if thin
 #   obstacles still get clipped.
 planning_plugins:
-  - ompl_interface/OMPLPlanner
+  - openarm_bimanual_commander_cpp/InformedTreesPlanner
 # The order of the elements in the adapter corresponds to the order they are processed by the motion planning pipeline.
 request_adapters:
   - default_planning_request_adapters/ResolveConstraintFrames
@@ -36,9 +39,9 @@ response_adapters:
 start_state_max_bounds_error: 0.1
 
 # Planner definitions. RRTConnect/RRT/RRTstar/BKPIECE/TRRT are copied verbatim
-# from moveit's ompl_defaults.yaml; BITstar (BIT*) is added here since it is
-# absent from those defaults. Defining this block disables the auto-merge, so
-# anything a group lists below MUST appear here.
+# from moveit's ompl_defaults.yaml; AITstar and EITstar are absent from those
+# defaults and keep OMPL's own parameters. Defining this block disables the
+# auto-merge, so anything a group lists below MUST appear here.
 planner_configs:
   RRTConnect:
     type: geometric::RRTConnect
@@ -58,8 +61,10 @@ planner_configs:
     border_fraction: 0.9
     failed_expansion_score_factor: 0.5
     min_valid_path_fraction: 0.5
-  BITstar:
-    type: geometric::BITstar
+  AITstar:
+    type: geometric::AITstar
+  EITstar:
+    type: geometric::EITstar
   TRRT:
     type: geometric::TRRT
     range: 0.0
@@ -79,7 +84,7 @@ planner_configs:
 # `default_planner_config` is used when no planner_id is requested. RRTConnect is
 # the default here (fast bidirectional search, early-exits on first feasible
 # path); the commander's planner_id param also defaults to RRTConnect and can
-# switch live to any listed planner (BKPIECE, BITstar/BIT*, TRRT, RRT, RRTstar).
+# switch live to any listed planner (BKPIECE, TRRT, RRT, RRTstar).
 left_arm:
   longest_valid_segment_fraction: 0.003
   default_planner_config: RRTConnect
@@ -88,7 +93,6 @@ left_arm:
     - RRT
     - RRTstar
     - BKPIECE
-    - BITstar
     - TRRT
 right_arm:
   longest_valid_segment_fraction: 0.003
@@ -98,7 +102,6 @@ right_arm:
     - RRT
     - RRTstar
     - BKPIECE
-    - BITstar
     - TRRT
 both_arms:
   longest_valid_segment_fraction: 0.003
@@ -108,7 +111,6 @@ both_arms:
     - RRT
     - RRTstar
     - BKPIECE
-    - BITstar
     - TRRT
 left_arm_lift:
   longest_valid_segment_fraction: 0.003
@@ -118,7 +120,8 @@ left_arm_lift:
     - RRT
     - RRTstar
     - BKPIECE
-    - BITstar
+    - AITstar
+    - EITstar
     - TRRT
 right_arm_lift:
   longest_valid_segment_fraction: 0.003
@@ -128,7 +131,8 @@ right_arm_lift:
     - RRT
     - RRTstar
     - BKPIECE
-    - BITstar
+    - AITstar
+    - EITstar
     - TRRT
 both_arms_lift:
   longest_valid_segment_fraction: 0.003
@@ -138,24 +142,29 @@ both_arms_lift:
     - RRT
     - RRTstar
     - BKPIECE
-    - BITstar
     - TRRT
-# The whole-body groups list RRTConnect and RRTstar, an optimizing planner that
-# may find a shorter base path. The commander selects one with
-# whole_body_planner_id. RRTstar uses the whole planning time even after it finds
-# a path, so lower whole_body_planning_time when selecting it. For any other name,
-# MoveIt logs a warning and plans with RRTConnect. BITstar is left out: MoveIt
-# 2.12.4 does not register it ("Unknown planner: 'geometric::BITstar'"), so every
-# plan with it fails.
+# The commander selects the whole-body groups' planner with whole_body_planner_id,
+# and plans their arm-only try on left_arm_lift or
+# right_arm_lift with the same planner, so each name here has to be listed there
+# too. RRTstar, AITstar and EITstar are optimizing planners that may find a shorter
+# base path. They use the whole planning time even after they find a path, so lower
+# whole_body_planning_time when selecting one. In the planning benchmark, EITstar
+# took twice as long per goal as RRTConnect, for no shorter motion. For a name a
+# group does not list, MoveIt logs a warning and plans with the group's
+# default_planner_config.
 whole_body_left:
   longest_valid_segment_fraction: 0.003
   default_planner_config: RRTConnect
   planner_configs:
     - RRTConnect
     - RRTstar
+    - AITstar
+    - EITstar
 whole_body_right:
   longest_valid_segment_fraction: 0.003
   default_planner_config: RRTConnect
   planner_configs:
     - RRTConnect
     - RRTstar
+    - AITstar
+    - EITstar

@@ -30,6 +30,8 @@
   <depend>moveit_core</depend>
   <depend>pluginlib</depend>
   <depend>octomap</depend>
+  <!-- informed_trees_planner.cpp builds on its OMPLInterface -->
+  <depend>moveit_planners_ompl</depend>
 
   <!-- whole_body_marker.py -->
   <exec_depend>interactive_markers</exec_depend>

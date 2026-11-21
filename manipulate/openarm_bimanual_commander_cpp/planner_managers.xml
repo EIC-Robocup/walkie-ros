@@ -1,0 +1,10 @@
+<library path="informed_trees_planner">
+  <class name="openarm_bimanual_commander_cpp/InformedTreesPlanner"
+         type="openarm_bimanual_commander_cpp::InformedTreesPlanner"
+         base_class_type="planning_interface::PlannerManager">
+    <description>
+      ompl_interface/OMPLPlanner plus OMPL planners that MoveIt 2.12.4 does not
+      register: geometric::BITstar, ABITstar, AITstar, EITstar and AORRTC.
+    </description>
+  </class>
+</library>

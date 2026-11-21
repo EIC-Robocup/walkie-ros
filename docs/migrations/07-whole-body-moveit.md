@@ -42,6 +42,9 @@ pulling. For day-to-day use, read
 - **Added 2026-11-19:** `whole_body_real.launch.py` starts the base side of
   `base_mode:=whole_body` on the real robot, and a guide walks through a first run there.
   See [A first run on the real robot](#a-first-run-on-the-real-robot).
+- **Changed 2026-11-22:** `move_group` now loads its OMPL planning plugin
+  from the commander package in every `base_mode`, which also offers AIT* and EIT*. See
+  [Kinematics, planners, and controllers](../guides/manipulation.md#kinematics-planners-and-controllers).
 - **Result:** the MuJoCo demo passed all ten steps in the last run here and in six runs of
   three independent checks, and the launch tests pass ([Verification](#verification)). A
   collision monitor stop missed its 0.5 s target in four of seven runs, by up to 0.09 s of
@@ -62,8 +65,8 @@ pulling. For day-to-day use, read
     git submodule update --init --recursive
     ```
 
-3. Build. `move_group` under `base_mode:=whole_body` loads a plugin from the commander
-   package, so build both:
+3. Build. `move_group` loads its OMPL planning plugin from the commander package, and
+   under `base_mode:=whole_body` one more plugin, so build both:
 
     ```bash
     pixi run build
