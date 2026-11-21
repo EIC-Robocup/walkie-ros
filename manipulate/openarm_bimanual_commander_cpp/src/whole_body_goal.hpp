@@ -33,18 +33,24 @@ inline constexpr char kDefaultRestState[] = "rest_pose";
 inline constexpr std::size_t kDefaultCandidates = 8;
 
 // Cost per unit of motion from the current state: per metre for base_xy and lift, per
-// radian for the others. arm[i] is joint i + 1 of the reaching arm. rest is per radian
-// between an arm joint and the rest posture, summed over the arm joints. In the planning
-// benchmark, rest weights from 0.2 to 0.5 ended goals equally near rest_pose, and 0.1
-// less near.
+// radian for the others. arm[i] is joint i + 1 of the reaching arm. rest[i] is per radian
+// between joint i + 1 and the rest posture. In the planning benchmark, rest weights from
+// 0.2 to 0.5 on every joint ended goals equally near rest_pose, and 0.1 less near.
 struct Weights
 {
     double base_xy{1.0};
     double base_yaw{0.0};
     double lift{0.0};
     std::array<double, kArmJoints> arm{};
-    double rest{0.3};
+    std::array<double, kArmJoints> rest{0.3, 0.3, 0.3, 0.3, 0.3, 0.3, 0.3};
 };
+
+inline double sum(const std::array<double, kArmJoints> & values)
+{
+    double total = 0.0;
+    for (const double v : values) total += v;
+    return total;
+}
 
 // How far a candidate moves each part, before weighting.
 struct Motion
@@ -53,14 +59,10 @@ struct Motion
     double base_yaw{0.0};
     double lift{0.0};
     std::array<double, kArmJoints> arm{};
-    double rest{0.0};
+    std::array<double, kArmJoints> rest{};  // each arm joint's distance from the rest posture
 
-    double armTotal() const
-    {
-        double total = 0.0;
-        for (const double a : arm) total += a;
-        return total;
-    }
+    double armTotal() const { return sum(arm); }
+    double restTotal() const { return sum(rest); }
 };
 
 // Tier 0 holds the poses where IK usually finds usable goals, tier 1 a wider fallback.
@@ -114,15 +116,15 @@ inline Motion measure(
         if (index < 0) continue;
         m.arm[static_cast<std::size_t>(index)] = moved;
         const auto preferred = rest.find(name);
-        if (preferred != rest.end()) m.rest += std::abs(value - preferred->second);
+        if (preferred != rest.end()) m.rest[static_cast<std::size_t>(index)] = std::abs(value - preferred->second);
     }
     return m;
 }
 
 inline double cost(const Weights & w, const Motion & m)
 {
-    double total = w.base_xy * m.base_xy + w.base_yaw * m.base_yaw + w.lift * m.lift + w.rest * m.rest;
-    for (std::size_t i = 0; i < kArmJoints; ++i) total += w.arm[i] * m.arm[i];
+    double total = w.base_xy * m.base_xy + w.base_yaw * m.base_yaw + w.lift * m.lift;
+    for (std::size_t i = 0; i < kArmJoints; ++i) total += w.arm[i] * m.arm[i] + w.rest[i] * m.rest[i];
     return total;
 }
 

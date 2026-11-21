@@ -53,7 +53,7 @@ const Joints kCurrent{{"openarm_left_joint1", 0.0}, {"lift_joint", 0.0}};
 const Joints kRest{{"openarm_left_joint1", 0.0}};
 
 // Weight on base travel alone, so the costs in the tests do not depend on the defaults.
-const Weights kBaseOnly{1.0, 0.0, 0.0, {}, 0.0};
+const Weights kBaseOnly{1.0, 0.0, 0.0, {}, {}};
 
 TEST(WholeBodyGoal, ArmJointIndexCoversBothArms)
 {
@@ -80,8 +80,11 @@ TEST(WholeBodyGoal, MeasureSplitsTheMotion)
     // joint5 has no current value, so it counts as not moved.
     EXPECT_DOUBLE_EQ(m.arm[4], 0.0);
     EXPECT_DOUBLE_EQ(m.armTotal(), 1.5);
-    // Only joints with a rest value count: |-0.5 - 0| + |1.5 - 2|.
-    EXPECT_DOUBLE_EQ(m.rest, 1.0);
+    // Only joints with a rest value count: |-0.5 - 0| and |1.5 - 2|.
+    EXPECT_DOUBLE_EQ(m.rest[1], 0.5);
+    EXPECT_DOUBLE_EQ(m.rest[3], 0.5);
+    EXPECT_DOUBLE_EQ(m.rest[4], 0.0);
+    EXPECT_DOUBLE_EQ(m.restTotal(), 1.0);
 }
 
 // The base x of the next `count` candidates of a search, as the commander takes them when
@@ -135,12 +138,28 @@ TEST(WholeBodyGoal, RestWeightPrefersTheRestPosture)
 {
     FakeSolver solve{{0.0, 1.0}, {}, {}};
     Weights w = kBaseOnly;
-    w.rest = 1.0;
+    w.rest.fill(1.0);
     auto s = searchOver(line({0.1, 0.2}), w, 8, {{"openarm_left_joint1", 1.0}});
     const auto first = s.next(std::ref(solve));
     ASSERT_TRUE(first);
     EXPECT_DOUBLE_EQ(first->base[0], 0.2);
-    EXPECT_DOUBLE_EQ(first->motion.rest, 0.0);
+    EXPECT_DOUBLE_EQ(first->motion.restTotal(), 0.0);
+}
+
+TEST(WholeBodyGoal, ZeroRestWeightIgnoresThatJointsRestPosture)
+{
+    // Sample 0.1 ends joint1 1 rad from rest. With no rest weight on joint1, that costs
+    // nothing, and the nearer base pose wins.
+    FakeSolver solve{{0.0, 1.0}, {}, {}};
+    Weights w = kBaseOnly;
+    w.rest.fill(1.0);
+    w.rest[0] = 0.0;
+    auto s = searchOver(line({0.1, 0.2}), w, 8, {{"openarm_left_joint1", 1.0}});
+    const auto first = s.next(std::ref(solve));
+    ASSERT_TRUE(first);
+    EXPECT_DOUBLE_EQ(first->base[0], 0.1);
+    EXPECT_DOUBLE_EQ(first->motion.rest[0], 1.0);
+    EXPECT_NEAR(first->cost, 0.1, 1e-12);
 }
 
 TEST(WholeBodyGoal, FailedPlanResumesTheSearchAgainstTheCheapestHeldCandidate)

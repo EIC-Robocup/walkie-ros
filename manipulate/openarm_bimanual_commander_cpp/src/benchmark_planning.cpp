@@ -611,13 +611,15 @@ struct WholeBodyOutcome
 WholeBodyOutcome wholeBodyGoal(
     const planning_pipeline::PlanningPipeline & pipeline, const planning_scene::PlanningSceneConstPtr & scene,
     const moveit::core::RobotState & current, const Eigen::Isometry3d & goal, const std::string & body_group,
-    const std::string & arm_group, const std::string & tip, const std::string & shoulder, const WbPreset & preset,
-    double planning_time, int reseeds, random_numbers::RandomNumberGenerator & rng, std::mt19937 & sampler_rng)
+    const std::string & arm_group, const std::string & lift_held_group, const std::string & tip,
+    const std::string & shoulder, const WbPreset & preset, double planning_time, int reseeds,
+    random_numbers::RandomNumberGenerator & rng, std::mt19937 & sampler_rng)
 {
   WholeBodyOutcome out;
   const auto t0 = Clock::now();
   const auto & model = current.getRobotModel();
   const auto * arm = model->getJointModelGroup(arm_group);
+  const auto * lift_held = model->getJointModelGroup(lift_held_group);
   const BasePose base = {
       current.getVariablePosition("virtual_joint/x"), current.getVariablePosition("virtual_joint/y"),
       current.getVariablePosition("virtual_joint/theta")};
@@ -627,12 +629,12 @@ WholeBodyOutcome wholeBodyGoal(
   // solution ends the search even if it fails goalClear(), and *deferred holds that call,
   // so the base sampling can count in the commander's order: IK solution, joint limit,
   // clearance.
-  const auto solve = [&](const moveit::core::RobotState & at, int first_seed, moveit::core::RobotState & result,
-                         IkCall * deferred) {
+  const auto solve = [&](const moveit::core::RobotState & at, const moveit::core::JointModelGroup * group,
+                         int first_seed, moveit::core::RobotState & result, IkCall * deferred) {
     for (int k = 0; k <= reseeds; ++k) {
       moveit::core::RobotState state(at);
-      seedFor(k == 0 ? first_seed : 4, state, at, arm, preset.rest, rng);
-      const auto call = ikCall(*scene, state, arm, goal, tip);
+      seedFor(k == 0 ? first_seed : 4, state, at, group, preset.rest, rng);
+      const auto call = ikCall(*scene, state, group, goal, tip);
       ++out.ik_calls;
       out.ik_ms += call.ms;
       if (call.result == CallResult::kOk || (deferred && call.result == CallResult::kClearance)) {
@@ -645,10 +647,11 @@ WholeBodyOutcome wholeBodyGoal(
     return false;
   };
 
-  // Arm alone: four calls, current state and rest seed alternating.
-  for (int i = 0; i < 4; ++i) {
+  // Arm alone: two calls on the arm's own group, which hold the lift where it is, then four
+  // on the arm and lift. Each alternates the current state and the rest seed.
+  for (int i = 0; i < 6; ++i) {
     moveit::core::RobotState solution(current);
-    if (!solve(current, i, solution, nullptr)) continue;
+    if (!solve(current, i < 2 ? lift_held : arm, i < 2 ? i : i - 2, solution, nullptr)) continue;
     const auto p0 = Clock::now();
     const auto outcome = plan(
         pipeline, scene, current, solution, arm_group, planning_time, 1, Eigen::Vector2d(base[0] - 1.0, base[1] - 1.0),
@@ -678,7 +681,7 @@ WholeBodyOutcome wholeBodyGoal(
     setBase(at, sample);
     moveit::core::RobotState solution(at);
     IkCall ik{};
-    if (!solve(at, 1, solution, &ik)) return false;
+    if (!solve(at, arm, 1, solution, &ik)) return false;
     ++out.samples_with_ik;
     if (nearJointLimit(solution, arm)) {
       ++out.samples_on_limit;
@@ -799,9 +802,23 @@ std::vector<std::string> split(const std::string & text, char sep)
   return out;
 }
 
+// One weight for all seven arm joints, or seven separated by '/'. Throws on a word that is
+// not a number.
+bool parseJointWeights(const std::string & value, std::array<double, whole_body_goal::kArmJoints> & weights)
+{
+  const auto parts = split(value, '/');
+  if (parts.size() == 1) {
+    weights.fill(std::stod(parts[0]));
+    return true;
+  }
+  if (parts.size() != whole_body_goal::kArmJoints) return false;
+  for (std::size_t j = 0; j < parts.size(); ++j) weights[j] = std::stod(parts[j]);
+  return true;
+}
+
 // --wb-presets: presets separated by ';', each a name and then key=value words. The keys
-// are base_xy, base_yaw, lift, arm (one weight for all seven arm joints, or seven
-// separated by '/'), rest, rest_state and candidates. Keys left out keep the commander's
+// are base_xy, base_yaw, lift, arm and rest (one weight for all seven arm joints, or seven
+// separated by '/'), rest_state and candidates. Keys left out keep the commander's
 // defaults.
 bool parsePresets(
     const std::string & text, const moveit::core::JointModelGroup * arm, std::vector<WbPreset> & presets,
@@ -820,7 +837,6 @@ bool parsePresets(
         if (key == "base_xy") preset.weights.base_xy = std::stod(value);
         else if (key == "base_yaw") preset.weights.base_yaw = std::stod(value);
         else if (key == "lift") preset.weights.lift = std::stod(value);
-        else if (key == "rest") preset.weights.rest = std::stod(value);
         else if (key == "rest_state") preset.rest_state = value;
         else if (key == "candidates") {
           const long count = std::stol(value);
@@ -829,14 +845,9 @@ bool parsePresets(
             return false;
           }
           preset.candidates = static_cast<std::size_t>(count);
-        } else if (key == "arm") {
-          const auto parts = split(value, '/');
-          if (parts.size() == 1) {
-            preset.weights.arm.fill(std::stod(parts[0]));
-          } else if (parts.size() == whole_body_goal::kArmJoints) {
-            for (std::size_t j = 0; j < parts.size(); ++j) preset.weights.arm[j] = std::stod(parts[j]);
-          } else {
-            error = "preset " + preset.name + ": arm takes 1 or 7 weights";
+        } else if (key == "arm" || key == "rest") {
+          if (!parseJointWeights(value, key == "arm" ? preset.weights.arm : preset.weights.rest)) {
+            error = "preset " + preset.name + ": " + key + " takes 1 or 7 weights";
             return false;
           }
         } else {
@@ -849,8 +860,9 @@ bool parsePresets(
       }
     }
     const auto & w = preset.weights;
-    std::vector<double> all = {w.base_xy, w.base_yaw, w.lift, w.rest};
+    std::vector<double> all = {w.base_xy, w.base_yaw, w.lift};
     all.insert(all.end(), w.arm.begin(), w.arm.end());
+    all.insert(all.end(), w.rest.begin(), w.rest.end());
     if (!std::all_of(all.begin(), all.end(), [](double v) { return std::isfinite(v) && v >= 0.0; })) {
       error = "preset " + preset.name + ": weights must be zero or positive";
       return false;
@@ -1475,8 +1487,8 @@ int run(int argc, char ** argv)
           random_numbers::RandomNumberGenerator rng(static_cast<uint32_t>(11 + index));
           std::mt19937 sampler_rng(static_cast<std::mt19937::result_type>(5 + index));
           const auto out = wholeBodyGoal(
-              *pipeline, scene, current, toPose(target), body_group, arm_group, tip, shoulder, preset,
-              planning_time, reseeds, rng, sampler_rng);
+              *pipeline, scene, current, toPose(target), body_group, arm_group, "left_arm", tip, shoulder,
+              preset, planning_time, reseeds, rng, sampler_rng);
           results[out.result]++;
           total_ms.push_back(out.total_ms);
           ik_ms.push_back(out.ik_ms);
@@ -1487,7 +1499,7 @@ int run(int argc, char ** argv)
             base_xy.push_back(m.base_xy);
             lift.push_back(m.lift);
             arm_moved.push_back(m.armTotal());
-            rest.push_back(m.rest);
+            rest.push_back(m.restTotal());
           }
           json << (first_wb ? "" : ",") << "{\"other_arm\":" << quote(other) << ",\"reseeds\":" << reseeds
                << ",\"preset\":" << quote(preset.name) << ",\"target\":" << quote(target.name)
@@ -1497,7 +1509,7 @@ int run(int argc, char ** argv)
                << ",\"samples_on_limit\":" << out.samples_on_limit << ",\"samples_clear\":" << out.samples_clear
                << ",\"plans_tried\":" << out.plans_tried << ",\"base_travel\":" << out.base_travel
                << ",\"cost\":" << out.cost << ",\"base_xy\":" << m.base_xy << ",\"base_yaw\":" << m.base_yaw
-               << ",\"lift\":" << m.lift << ",\"arm\":" << m.armTotal() << ",\"rest\":" << m.rest
+               << ",\"lift\":" << m.lift << ",\"arm\":" << m.armTotal() << ",\"rest\":" << m.restTotal()
                << ",\"rejections\":" << mapJson(out.rejections) << "}";
           first_wb = false;
           std::printf(
@@ -1507,7 +1519,7 @@ int run(int argc, char ** argv)
           if (reached) {
             std::printf(
                 " | base %.2f m %.2f rad, lift %.3f m, arm %.2f rad, rest %.2f rad, cost %.2f", m.base_xy, m.base_yaw,
-                m.lift, m.armTotal(), m.rest, out.cost);
+                m.lift, m.armTotal(), m.restTotal(), out.cost);
           }
           std::printf("\n");
         }

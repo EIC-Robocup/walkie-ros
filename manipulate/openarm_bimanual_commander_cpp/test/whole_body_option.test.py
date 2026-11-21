@@ -106,6 +106,9 @@ class TestWholeBodyOption(unittest.TestCase):
             ('whole_body_weight_base_yaw', math.inf),
             ('whole_body_weight_arm_joints', [1.0] * 6),
             ('whole_body_weight_arm_joints', [1.0] * 6 + [-0.1]),
+            ('whole_body_weight_rest', -0.1),
+            ('whole_body_weight_rest', [0.3] * 6),
+            ('whole_body_weight_rest', [0.3] * 6 + [-0.1]),
             ('whole_body_rest_state', 'no_such_state'),
             ('whole_body_candidates', 0),
         )
@@ -114,6 +117,13 @@ class TestWholeBodyOption(unittest.TestCase):
                 result = self.client.try_set_parameter(name, value)
                 self.assertFalse(result.successful)
                 self.assertIn(name, result.reason)
+
+    def test_rest_weight_takes_one_weight_or_one_per_arm_joint(self):
+        self.addCleanup(self.client.set_parameter, 'whole_body_weight_rest', 0.3)
+        for value in (0.3, [0.3] * 4 + [0.0] * 3):
+            with self.subTest(value=value):
+                result = self.client.try_set_parameter('whole_body_weight_rest', value)
+                self.assertTrue(result.successful, result.reason)
 
     def test_far_goal_with_weights_and_a_rest_state(self):
         # Each value with the one commander.launch.py starts the commander with.

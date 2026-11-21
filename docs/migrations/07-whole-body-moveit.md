@@ -42,6 +42,12 @@ pulling. For day-to-day use, read
 - **Added 2026-11-19:** `whole_body_real.launch.py` starts the base side of
   `base_mode:=whole_body` on the real robot, and a guide walks through a first run there.
   See [A first run on the real robot](#a-first-run-on-the-real-robot).
+- **Changed 2026-11-21:** `whole_body_weight_rest` takes seven weights, one per arm
+  joint, as well as one for all, so a goal can keep the shoulder and elbow near the rest
+  state and leave the wrist free. A goal the arm reaches from where the robot stands
+  first solves IK with the lift held at its height, so turning the hand there no longer
+  lowers the lift. See
+  [Tune whole-body goals](../guides/manipulation.md#tune-whole-body-goals).
 - **Changed 2026-11-22:** `move_group` now loads its OMPL planning plugin
   from the commander package in every `base_mode`, which also offers AIT* and EIT*. See
   [Kinematics, planners, and controllers](../guides/manipulation.md#kinematics-planners-and-controllers).

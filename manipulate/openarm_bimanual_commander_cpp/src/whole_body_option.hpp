@@ -125,7 +125,10 @@ public:
         node_->declare_parameter<double>("whole_body_weight_lift", defaults.lift);
         node_->declare_parameter<std::vector<double>>(
             "whole_body_weight_arm_joints", std::vector<double>(defaults.arm.begin(), defaults.arm.end()));
-        node_->declare_parameter<double>("whole_body_weight_rest", defaults.rest);
+        // One weight for every arm joint, or seven, so the parameter takes either type.
+        rcl_interfaces::msg::ParameterDescriptor rest_weight;
+        rest_weight.dynamic_typing = true;
+        node_->declare_parameter("whole_body_weight_rest", rclcpp::ParameterValue(defaults.rest[0]), rest_weight);
         node_->declare_parameter<int64_t>("whole_body_candidates", static_cast<int64_t>(max_candidates_));
         const auto goal_parameters = node_->get_parameters(
             {"whole_body_rest_state", "whole_body_weight_base_xy", "whole_body_weight_base_yaw",
@@ -251,11 +254,11 @@ public:
             },
             callback_group_);
 
-        const std::vector<std::array<std::string, 6>> specs = {
+        const std::vector<std::array<std::string, 7>> specs = {
             {"whole_body_left", "left_arm_lift", "openarm_left_hand", "openarm_left_link1", "right_arm",
-             "openarm_right_joint1"},
+             "openarm_right_joint1", "left_arm"},
             {"whole_body_right", "right_arm_lift", "openarm_right_hand", "openarm_right_link1", "left_arm",
-             "openarm_left_joint1"}};
+             "openarm_left_joint1", "right_arm"}};
         for (const auto & spec : specs) {
             if (!model->hasJointModelGroup(spec[0])) continue;
             const auto & variables = model->getJointModelGroup(spec[0])->getVariableNames();
@@ -274,6 +277,7 @@ public:
             if (const auto * joint = model->getJointModel(spec[5])) {
                 for (const auto * link : joint->getDescendantLinkModels()) entry.idle_links.insert(link->getName());
             }
+            entry.lift_held = spec[6];
             entries_[spec[0]] = entry;
         }
         applyPlanningParameters();
@@ -300,9 +304,15 @@ public:
             return false;
         }
         if ((name == "whole_body_weight_base_xy" || name == "whole_body_weight_base_yaw" ||
-             name == "whole_body_weight_lift" || name == "whole_body_weight_rest") &&
+             name == "whole_body_weight_lift") &&
             !(std::isfinite(p.as_double()) && p.as_double() >= 0.0)) {
             reason = name + " must be zero or positive";
+            return false;
+        }
+        if (name == "whole_body_weight_rest" && !restWeights(p)) {
+            reason = name + " must be one weight for every arm joint, or " +
+                     std::to_string(whole_body_goal::kArmJoints) +
+                     " for joint1 to joint7, zero or positive and written as decimals (0.0, not 0)";
             return false;
         }
         if (name == "whole_body_weight_arm_joints") {
@@ -351,7 +361,7 @@ public:
             else if (name == "whole_body_weight_base_xy") weights_.base_xy = p.as_double();
             else if (name == "whole_body_weight_base_yaw") weights_.base_yaw = p.as_double();
             else if (name == "whole_body_weight_lift") weights_.lift = p.as_double();
-            else if (name == "whole_body_weight_rest") weights_.rest = p.as_double();
+            else if (name == "whole_body_weight_rest") weights_.rest = *restWeights(p);
             else if (name == "whole_body_candidates") max_candidates_ = static_cast<std::size_t>(p.as_int());
             else if (name == "whole_body_weight_arm_joints") {
                 const auto weights = p.as_double_array();
@@ -506,6 +516,7 @@ private:
         std::string shoulder;
         std::string idle_arm;              // the other arm's group, which this goal never moves
         std::set<std::string> idle_links;  // links that move with the other arm's joints
+        std::string lift_held;             // this arm's group without the lift, for IK at the current height
     };
 
     // The parameters one goal uses, read once so that a change during the goal cannot
@@ -517,6 +528,25 @@ private:
         whole_body_goal::Joints rest;  // IK seed and preferred arm posture, without the lift
         std::size_t max_candidates;
     };
+
+    // The per-joint weights of whole_body_weight_rest, which holds one weight for every arm
+    // joint or one per joint. Nothing when the value is neither, or a weight is negative.
+    static std::optional<std::array<double, whole_body_goal::kArmJoints>> restWeights(const rclcpp::Parameter & p)
+    {
+        std::vector<double> values;
+        if (p.get_type() == rclcpp::ParameterType::PARAMETER_DOUBLE) {
+            values.assign(whole_body_goal::kArmJoints, p.as_double());
+        } else if (p.get_type() == rclcpp::ParameterType::PARAMETER_DOUBLE_ARRAY) {
+            values = p.as_double_array();
+        }
+        if (values.size() != whole_body_goal::kArmJoints ||
+            !std::all_of(values.begin(), values.end(), [](double w) { return std::isfinite(w) && w >= 0.0; })) {
+            return std::nullopt;
+        }
+        std::array<double, whole_body_goal::kArmJoints> weights{};
+        std::copy(values.begin(), values.end(), weights.begin());
+        return weights;
+    }
 
     GoalSettings goalSettings(const Entry & entry)
     {
@@ -796,14 +826,15 @@ private:
         return state;
     }
 
-    // IK on the arm and lift group with the base held at the given pose. Joints that are
-    // not in the seed start from the current state.
+    // IK on `group`, the arm and lift group or the arm's own, with the base held at the
+    // given pose. Fills `joints` with the arm and the lift of the solution. Joints that are
+    // not in the seed start from the current state, and a lift outside `group` stays there.
     bool solveAtBase(
-        const Entry & entry, const geometry_msgs::msg::Pose & target_in_map, const BasePose & base,
-        std::map<std::string, double> & joints, const std::map<std::string, double> & seed = {})
+        const Entry & entry, const std::string & group, const geometry_msgs::msg::Pose & target_in_map,
+        const BasePose & base, std::map<std::string, double> & joints, const std::map<std::string, double> & seed)
     {
         auto request = std::make_shared<moveit_msgs::srv::GetPositionIK::Request>();
-        request->ik_request.group_name = entry.arm->getName();
+        request->ik_request.group_name = group;
         request->ik_request.robot_state = baseState(base);
         for (const auto & [name, value] : seed) {
             request->ik_request.robot_state.joint_state.name.push_back(name);
@@ -832,22 +863,49 @@ private:
     // goal the arm can reach is the one thing this first attempt exists to prevent, and one
     // IK answer says little: each call gets about 50 ms, and its solution can miss the
     // clearance check from one seed and pass it from another. So this tries a few times.
+    //
+    // The first calls hold the lift at its height. TRAC-IK's Distance mode returns the
+    // solution nearest its seed, counting a metre of lift like a radian of an arm joint, and
+    // the lift is the cheapest way to move the wrist up or down. With the lift in the group,
+    // a goal that only turns the hand would often lower the lift too.
+    //
+    // A lift that stopped just past its limit would carry into those solutions and fail
+    // setJointValueTarget. So they solve with the lift at the limit, where the plan starts.
     bool solveForArmAlone(
         const Entry & entry, const geometry_msgs::msg::Pose & goal, const BasePose & base,
         const std::map<std::string, double> & rest, std::map<std::string, double> & joints)
     {
+        struct Call
+        {
+            const std::string & group;
+            const std::map<std::string, double> & seed;
+        };
         const std::map<std::string, double> current_state;
-        const std::array<const std::map<std::string, double> *, 4> seeds = {
-            &current_state, &rest, &current_state, &rest};
+        std::map<std::string, double> held_current;
+        const auto lift_at_limit = startAtJointLimits({"lift_joint"}).joint_state;
+        for (size_t i = 0; i < lift_at_limit.name.size(); ++i) {
+            held_current[lift_at_limit.name[i]] = lift_at_limit.position[i];
+        }
+        std::map<std::string, double> held_rest = rest;
+        held_rest.insert(held_current.begin(), held_current.end());
+        const std::string & with_lift = entry.arm->getName();
+        const std::array<Call, 6> calls = {{
+            {entry.lift_held, held_current},
+            {entry.lift_held, held_rest},
+            {with_lift, current_state},
+            {with_lift, rest},
+            {with_lift, current_state},
+            {with_lift, rest},
+        }};
         int solved = 0;
-        for (const auto * seed : seeds) {
-            if (!solveAtBase(entry, goal, base, joints, *seed)) continue;
+        for (const auto & call : calls) {
+            if (!solveAtBase(entry, call.group, goal, base, joints, call.seed)) continue;
             ++solved;
             if (goalHasClearance(base, joints)) return true;
         }
         RCLCPP_INFO(
             node_->get_logger(), "[%s] No usable arm-only solution (%d of %zu IK calls solved, none with clearance): "
-            "sampling base poses", entry.arm->getName().c_str(), solved, seeds.size());
+            "sampling base poses", entry.arm->getName().c_str(), solved, calls.size());
         return false;
     }
 
@@ -1082,7 +1140,7 @@ private:
         std::string last_spin;
         const auto usable = [&](const BasePose & sample, whole_body_goal::Joints & joints) {
             if (canceled()) return false;
-            if (!solveAtBase(entry, goal, sample, joints, settings.rest)) return false;
+            if (!solveAtBase(entry, entry.arm->getName(), goal, sample, joints, settings.rest)) return false;
             ++with_ik;
             // Another sample costs nothing, and a goal on a joint limit can end just
             // past it, where the next plan starts out of bounds.
@@ -1161,7 +1219,7 @@ private:
                 "Whole-body goal on %s: candidate %d of %d usable, cost %.3f (base %.3f m %.3f rad, "
                 "lift %.3f m, arm %.3f rad, %.3f rad from rest state '%s')",
                 group_name.c_str(), planned, solved, candidate->cost, m.base_xy, m.base_yaw, m.lift,
-                m.armTotal(), m.rest, settings.rest_state.c_str());
+                m.armTotal(), m.restTotal(), settings.rest_state.c_str());
             return Outcome{true, false, ""};
         }
         if (canceled()) return cancelResult();

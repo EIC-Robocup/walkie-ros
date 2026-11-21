@@ -853,7 +853,7 @@ it moves each part from the current state, and plans to the cheapest first:
 ```text
 cost = base_xy × base travel (m) + base_yaw × base turn (rad) + lift × lift travel (m)
      + Σ arm[i] × motion of arm joint i (rad)
-     + rest × Σ |arm joint i − whole_body_rest_state joint i| (rad)
+     + Σ rest[i] × |arm joint i − whole_body_rest_state joint i| (rad)
 ```
 
 A higher weight makes its part move less, at the cost of the others. Only the ratios
@@ -879,6 +879,7 @@ file that includes it, such as `whole_body_demo.launch.py`, gets these values.
 | One joint to move less, such as the shoulder (joint1) | A weight on that joint alone: `[0.3, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]` |
 | The lift to stay near its height. It moves at 0.03 m/s, so it often sets the duration of the motion | `whole_body_weight_lift` 3.0 |
 | Goal postures near another named state | `whole_body_rest_state`, such as `hands_up` |
+| The shoulder and elbow near the rest state, the wrist free to turn | One rest weight per joint, 0.0 on the wrist: `[0.3, 0.3, 0.3, 0.3, 0.0, 0.0, 0.0]` |
 
 Set them live. A goal reads them once, when it starts:
 
@@ -888,9 +889,12 @@ pixi run ros2 param set /bimanual_commander whole_body_weight_arm_joints "[0.1, 
 pixi run ros2 param set /bimanual_commander whole_body_rest_state hands_up
 ```
 
-Write `3.0`, not `3`, and give every array element a decimal point: the weights are
-doubles and reject integers. The commander also rejects a negative or infinite
-weight, an array without seven values, a `whole_body_candidates` below 1, and a rest
+`whole_body_weight_rest` takes one weight for all seven arm joints, or seven, like
+`whole_body_weight_arm_joints`. Write `3.0`, not `3`, and give every array element a
+decimal point: the weights are doubles and reject integers, and `ros2 param set` reads
+`[0.3, 0.0]` as an array of doubles but `[0.3, 0]` as an array of strings. The commander
+also rejects a negative or infinite weight, an array without seven values, a
+`whole_body_candidates` below 1, and a rest
 state that `left_arm_lift` or `right_arm_lift` lacks (`pre-place` exists for the left
 arm only). To change a default, add the value to the commander's `parameters` in
 `commander.launch.py`.
@@ -929,7 +933,10 @@ keeps goal postures near `whole_body_rest_state`.
     before `rest_pose`.
 
 Weights only rank base poses. A goal the arm reaches from where the robot stands
-never moves the base, whatever the weights. Use an arm group when the base must not
+never moves the base, whatever the weights. For such a goal the commander first solves
+IK with the lift held at its current height, and lets the lift move only when that
+fails. The IK solver counts a metre of lift like a radian of a joint, so with the lift
+free it often lowered the lift to turn the hand in place. Use an arm group when the base must not
 move, see [Keep the base still](#keep-the-base-still).
 
 #### Compare weights in the benchmark
@@ -945,8 +952,8 @@ pixi run ros2 launch openarm_bimanual_moveit_config run_planning_benchmark.launc
 ```
 
 Presets are separated by `;`. Each is a name followed by `key=value` pairs:
-`base_xy`, `base_yaw`, `lift`, `rest`, `rest_state`, `candidates`, and `arm`, with
-one value for all seven joints or seven values separated by `/`
+`base_xy`, `base_yaw`, `lift`, `rest_state`, `candidates`, and `arm` and
+`rest`, each with one value for all seven joints or seven values separated by `/`
 (`arm=0.3/0/0/0/0/0/0`). Keys left out keep the commander's defaults. The console
 prints the mean motion of each preset over the goals it reached, and the JSON file
 has the motion and cost of every goal.
@@ -1172,7 +1179,7 @@ take effect on the next goal. `base_mode` is read once, at startup.
 | `whole_body_weight_base_yaw` | `0.0` | Cost per radian of base turn |
 | `whole_body_weight_lift` | `0.0` | Cost per meter of lift travel. `commander.launch.py` sets `2.0`. |
 | `whole_body_weight_arm_joints` | seven `0.0` | Cost per radian of each joint of the reaching arm, joint1 to joint7. `commander.launch.py` sets `0.1` on joint1 to joint4. |
-| `whole_body_weight_rest` | `0.3` | Cost per radian between the goal's arm joints and `whole_body_rest_state`, summed over the seven joints |
+| `whole_body_weight_rest` | `0.3` | Cost per radian between the goal's arm joints and `whole_body_rest_state`: one weight for all seven joints, or seven |
 | `whole_body_candidates` | `8` | Most usable base poses the search holds and compares before it plans the cheapest. More can find a cheaper pose, for more IK calls. |
 
 The last seven are explained in [Tune whole-body goals](#tune-whole-body-goals).
@@ -1188,7 +1195,8 @@ and `max_acceleration_scaling_factor`. The base limits are `virtual_joint/*` in
     2. It freezes the goal in `map`, so a goal in `base_footprint` does not move along
        with the base.
     3. It solves IK with the base where it is, seeded from the current state and from
-       `whole_body_rest_state`. If that works and the goal has clearance, the matching
+       `whole_body_rest_state`, first with the lift held at its height and then with
+       the lift free. If that works and the goal has clearance, the matching
        `*_arm_lift` group plans and runs it. The status says `base fixed`. The weights
        play no part here.
     4. Otherwise it samples base poses that put the arm's shoulder behind the hand, and
