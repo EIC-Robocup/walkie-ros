@@ -77,6 +77,8 @@ def _make_nodes(context: LaunchContext):
         "--pose-goals", arg("pose_goals"),
         "--pose-repeats", arg("pose_repeats"),
         "--finger-padding", arg("finger_padding"),
+        "--pad-links", arg("pad_links"),
+        "--wb-clearances", arg("wb_clearances"),
     ]
     if arg("quick").lower() == "true":
         command.append("--quick")
@@ -160,7 +162,20 @@ def generate_launch_description():
             DeclareLaunchArgument(
                 "finger_padding",
                 default_value="0.01",
-                description="Collision padding of the finger links in m, the commander's finger_padding default.",
+                description="Collision padding of the pad_links in m, the commander's finger_padding default.",
+            ),
+            DeclareLaunchArgument(
+                "pad_links",
+                default_value="openarm_left_left_finger,openarm_left_right_finger,"
+                "openarm_right_left_finger,openarm_right_right_finger",
+                description="Comma-separated links that carry finger_padding, the commander's "
+                "finger_pad_links default.",
+            ),
+            DeclareLaunchArgument(
+                "wb_clearances",
+                default_value="3",
+                description="Comma-separated gripper clearances above the table in cm of the "
+                "whole_body section's targets: 3, 15 or both.",
             ),
             DeclareLaunchArgument("quick", default_value="false"),
             DeclareLaunchArgument(

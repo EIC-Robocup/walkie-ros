@@ -3,8 +3,9 @@
 // Runs in one process with the robot model, the IK plugins and the OMPL pipeline that
 // move_group loads under base_mode:=whole_body. The obstacles are those of
 // description/mujoco/scene_whole_body.xml, either as exact boxes or as an octomap
-// built from their surfaces. The finger links carry the commander's collision padding
-// (--finger-padding, 0.01 m by default). It measures:
+// built from their surfaces. The links of --pad-links (the four finger links by default)
+// carry the commander's collision padding (--finger-padding, 0.01 m by default). It
+// measures:
 //   - the cost of a collision check per scene,
 //   - collision-aware IK the way /compute_ik runs it, call by call, with the reason
 //     for each failure and the link pairs in contact,
@@ -892,8 +893,12 @@ int run(int argc, char ** argv)
   std::string ik_first_times_arg = "0.5,1,1.5";
   int pose_goal_count = 6;
   int pose_repeats = 4;
-  // The commander's finger_padding default (commander_template.cpp).
+  // The commander's finger_padding and finger_pad_links defaults (commander_template.cpp).
   double finger_padding = 0.01;
+  std::string pad_links_arg =
+      "openarm_left_left_finger,openarm_left_right_finger,openarm_right_left_finger,openarm_right_right_finger";
+  // The gripper clearances above the table, in cm, of the whole-body section's targets.
+  std::string wb_clearances_arg = "3";
   for (int i = 1; i < argc; ++i) {
     const std::string arg = argv[i];
     const auto next = [&]() { return i + 1 < argc ? std::string(argv[++i]) : std::string(); };
@@ -916,6 +921,15 @@ int run(int argc, char ** argv)
     else if (arg == "--pose-goals") pose_goal_count = std::stoi(next());
     else if (arg == "--pose-repeats") pose_repeats = std::stoi(next());
     else if (arg == "--finger-padding") finger_padding = std::stod(next());
+    else if (arg == "--pad-links") pad_links_arg = next();
+    else if (arg == "--wb-clearances") wb_clearances_arg = next();
+  }
+  // Each clearance in cm as the target names spell it, such as "_c03_".
+  std::vector<std::string> wb_clearances;
+  for (const auto & cm : split(wb_clearances_arg, ',')) {
+    char tag[16];
+    std::snprintf(tag, sizeof(tag), "_c%02d_", std::stoi(cm));
+    wb_clearances.push_back(tag);
   }
   const auto other_arms = split(other_arms_arg, ',');
   std::vector<int> attempt_counts;
@@ -962,13 +976,19 @@ int run(int argc, char ** argv)
   }
   auto pipeline = std::make_shared<planning_pipeline::PlanningPipeline>(model, node, "ompl");
   auto scene = std::make_shared<planning_scene::PlanningScene>(model);
-  // The commander pads the finger links (applyFingerPadding in commander_template.cpp),
+  // The commander pads the finger_pad_links (applyFingerPadding in commander_template.cpp),
   // so plans near a surface keep that clearance. Apply it the same way, as a scene diff.
+  const auto pad_links = split(pad_links_arg, ',');
+  for (const auto & link : pad_links) {
+    if (!model->hasLinkModel(link)) {
+      RCLCPP_FATAL(node->get_logger(), "--pad-links names '%s', which the robot model lacks", link.c_str());
+      return 1;
+    }
+  }
   {
     moveit_msgs::msg::PlanningScene diff;
     diff.is_diff = true;
-    for (const char * link : {"openarm_left_left_finger", "openarm_left_right_finger", "openarm_right_left_finger",
-                              "openarm_right_right_finger"}) {
+    for (const auto & link : pad_links) {
       moveit_msgs::msg::LinkPadding padding;
       padding.link_name = link;
       padding.padding = finger_padding;
@@ -1014,7 +1034,8 @@ int run(int argc, char ** argv)
          << ",\"planning_time\":" << planning_time << ",\"ik_calls\":" << ik_calls << ",\"quick\":" << quick
          << ",\"pose_times\":" << quote(pose_times_arg) << ",\"ik_first_times\":" << quote(ik_first_times_arg)
          << ",\"pose_repeats\":" << pose_repeats << ",\"wb_presets\":" << quote(wb_presets_arg)
-         << ",\"finger_padding\":" << scene->getCollisionEnv()->getLinkPadding("openarm_left_left_finger") << "}";
+         << ",\"finger_padding\":" << finger_padding << ",\"pad_links\":" << quote(pad_links_arg)
+         << ",\"wb_clearances\":" << quote(wb_clearances_arg) << "}";
   std::cout << "config " << config.str() << std::endl;
 
   std::vector<SceneSpec> scenes;
@@ -1411,7 +1432,9 @@ int run(int argc, char ** argv)
       bool first_wb = true;
       std::vector<Target> wb_targets;
       for (const auto & t : targets) {
-        if (t.name.find("_c03_") != std::string::npos) wb_targets.push_back(t);
+        for (const auto & clearance : wb_clearances) {
+          if (t.name.find(clearance) != std::string::npos) wb_targets.push_back(t);
+        }
       }
       std::vector<int> reseed_passes = {0};
       if (wb_reseeds > 0) reseed_passes.push_back(wb_reseeds);

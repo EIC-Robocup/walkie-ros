@@ -1614,7 +1614,9 @@ file; the results are complete.
     | `target_xs` | empty | Target x positions in `map`; the table spans 1.55 to 2.25 m |
     | `quick` | `false` | Fewer targets and base poses |
     | `ik_solve_type`, `ik_timeout` | from `kinematics.yaml` | TRAC-IK overrides |
-    | `finger_padding` | `0.01` | Collision padding of the four finger links in m, the commander's `finger_padding` default |
+    | `finger_padding` | `0.01` | Collision padding in m of the `pad_links`, the commander's `finger_padding` default |
+    | `pad_links` | the four finger links | Comma-separated links that carry `finger_padding`, the commander's `finger_pad_links` default |
+    | `wb_clearances` | `3` | Comma-separated clearances in cm between the table top and the gripper's lowest point, of the `whole_body` section's targets: `3`, `15` or both |
     | `segment_fraction` | from `ompl_planning.yaml` | `longest_valid_segment_fraction` of every group |
     | `totg_path_tolerance` | MoveIt's 0.1 | Corner blend tolerance of the time parameterization |
     | `wb_reseeds` | `0` | Second whole-body pass that retries failed IK calls with random seeds |
