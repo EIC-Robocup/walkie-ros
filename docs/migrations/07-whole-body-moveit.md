@@ -65,6 +65,12 @@ pulling. For day-to-day use, read
   fails at startup on the per-joint rest weight, so build the commander with this
   launch file. See
   [Tune whole-body goals](../guides/manipulation.md#tune-whole-body-goals).
+- **Changed 2026-11-22:** the arm-only IK holds the lift first only for a goal within
+  0.05 m of the hand's height. A goal further up or down frees the lift first, as before
+  2026-11-21, and tries the lift held only after that. With the lift held, the scripted Chula side grasp reached its pre-grasp
+  with the forearm at the table top's height, and the straight approach stopped where
+  the forearm met the table. See
+  [Tune whole-body goals](../guides/manipulation.md#tune-whole-body-goals).
 - **Result:** the MuJoCo demo passed all ten steps in the last run here and in six runs of
   three independent checks, and the launch tests pass ([Verification](#verification)). A
   collision monitor stop missed its 0.5 s target in four of seven runs, by up to 0.09 s of

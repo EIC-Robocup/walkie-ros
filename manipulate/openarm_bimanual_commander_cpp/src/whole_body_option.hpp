@@ -887,10 +887,8 @@ private:
     // IK answer says little: each call gets about 50 ms, and its solution can miss the
     // clearance check from one seed and pass it from another. So this tries a few times.
     //
-    // The first calls hold the lift at its height. TRAC-IK's Distance mode returns the
-    // solution nearest its seed, counting a metre of lift like a radian of an arm joint, and
-    // the lift is the cheapest way to move the wrist up or down. With the lift in the group,
-    // a goal that only turns the hand would often lower the lift too.
+    // For a goal near the hand's height, the first calls hold the lift at its height, and
+    // for one well above or below it, the last ones do; see whole_body_goal::holdLiftFirst.
     //
     // A lift that stopped just past its limit would carry into those solutions and fail
     // setJointValueTarget. So they solve with the lift at the limit, where the plan starts.
@@ -912,7 +910,14 @@ private:
         std::map<std::string, double> held_rest = rest;
         held_rest.insert(held_current.begin(), held_current.end());
         const std::string & with_lift = entry.arm->getName();
-        const std::array<Call, 6> calls = {{
+        std::optional<double> hand_z;
+        try {
+            hand_z = tf_buffer_->lookupTransform("map", entry.tip, tf2::TimePointZero).transform.translation.z;
+        } catch (const tf2::TransformException & ex) {
+            RCLCPP_WARN(node_->get_logger(), "Arm-only IK frees the lift first: %s", ex.what());
+        }
+        const bool hold_first = whole_body_goal::holdLiftFirst(goal.position.z, hand_z);
+        const std::array<Call, 6> held_first = {{
             {entry.lift_held, held_current},
             {entry.lift_held, held_rest},
             {with_lift, current_state},
@@ -920,6 +925,15 @@ private:
             {with_lift, current_state},
             {with_lift, rest},
         }};
+        const std::array<Call, 6> free_first = {{
+            {with_lift, current_state},
+            {with_lift, rest},
+            {with_lift, current_state},
+            {with_lift, rest},
+            {entry.lift_held, held_current},
+            {entry.lift_held, held_rest},
+        }};
+        const auto & calls = hold_first ? held_first : free_first;
         int solved = 0;
         for (const auto & call : calls) {
             if (!solveAtBase(entry, call.group, goal, base, joints, call.seed)) continue;
@@ -927,8 +941,9 @@ private:
             if (goalHasClearance(base, joints)) return true;
         }
         RCLCPP_INFO(
-            node_->get_logger(), "[%s] No usable arm-only solution (%d of %zu IK calls solved, none with clearance): "
-            "sampling base poses", entry.arm->getName().c_str(), solved, calls.size());
+            node_->get_logger(), "[%s] No usable arm-only solution (%d of %zu IK calls solved, none with clearance, "
+            "lift %s first): sampling base poses", entry.arm->getName().c_str(), solved, calls.size(),
+            hold_first ? "held" : "free");
         return false;
     }
 

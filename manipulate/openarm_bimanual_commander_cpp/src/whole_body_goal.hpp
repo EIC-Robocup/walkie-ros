@@ -34,6 +34,24 @@ constexpr std::size_t kArmJoints = 7;
 inline constexpr char kDefaultRestState[] = "rest_pose";
 inline constexpr std::size_t kDefaultCandidates = 8;
 
+// Arm-only IK for a goal within this height of the hand holds the lift where it is
+// before it lets the lift move, in metres.
+inline constexpr double kHoldLiftMaxHeightChange = 0.05;
+
+// Whether arm-only IK tries the lift held at its height before the lift free. Holding it
+// keeps a goal that turns the hand in place from lowering the lift: TRAC-IK counts a
+// metre of lift like a radian of an arm joint, so the lift is its cheapest way to move
+// the wrist. A goal well above or below the hand frees the lift first, because the arm
+// alone makes up the height by folding the elbow under the hand. In the Chula
+// simulation, a side grasp's pre-grasp 0.39 m above the hand, solved with the lift held,
+// left the forearm at the table top's height, and the straight approach that followed
+// stopped where the forearm met the table. Nothing is known of the hand when its
+// transform is missing, and the lift then goes free first, as it did before the hold.
+inline bool holdLiftFirst(double goal_z, std::optional<double> hand_z)
+{
+    return hand_z && std::abs(goal_z - *hand_z) <= kHoldLiftMaxHeightChange;
+}
+
 // Cost per unit of motion from the current state: per metre for base_xy and lift, per
 // radian for the others. arm[i] is joint i + 1 of the reaching arm. rest[i] is per radian
 // between joint i + 1 and the rest posture. In the planning benchmark, rest weights from

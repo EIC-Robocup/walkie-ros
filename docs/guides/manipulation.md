@@ -954,11 +954,15 @@ keeps goal postures near `whole_body_rest_state`.
     `whole_body_weight_lift` all 0.0.
 
 Weights only rank base poses. A goal the arm reaches from where the robot stands
-never moves the base, whatever the weights. For such a goal the commander first solves
-IK with the lift held at its current height, and lets the lift move only when that
-fails. The IK solver counts a metre of lift like a radian of a joint, so with the lift
-free it often lowered the lift to turn the hand in place. Use an arm group when the base must not
-move, see [Keep the base still](#keep-the-base-still).
+never moves the base, whatever the weights. For such a goal within 0.05 m of the hand's
+height, the commander first solves IK with the lift held at its current height, and
+lets the lift move only when that fails. The IK solver counts a metre of lift like a
+radian of a joint, so with the lift free it often lowered the lift to turn the hand in
+place. A goal further above or below the hand solves with the lift free first. Held,
+the arm alone makes up the height by folding the elbow under the hand: in the Chula
+simulation, a side grasp's pre-grasp 0.39 m above the hand left the forearm at the
+table top's height, and the straight approach stopped where the forearm met the table.
+Use an arm group when the base must not move, see [Keep the base still](#keep-the-base-still).
 
 #### Compare weights in the benchmark
 
@@ -1260,8 +1264,9 @@ and `max_acceleration_scaling_factor`. The base limits are `virtual_joint/*` in
     2. It freezes the goal in `map`, so a goal in `base_footprint` does not move along
        with the base.
     3. It solves IK with the base where it is, seeded from the current state and from
-       `whole_body_rest_state`, first with the lift held at its height and then with
-       the lift free. If that works and the goal has clearance, the matching
+       `whole_body_rest_state`, with the lift held at its height and with the lift
+       free. The held calls come first for a goal within 0.05 m of the hand's height,
+       and last for any other. If that works and the goal has clearance, the matching
        `*_arm_lift` group plans and runs it. The status says `base fixed`. The weights
        play no part here.
     4. Otherwise it samples base poses that put the arm's shoulder behind the hand, and

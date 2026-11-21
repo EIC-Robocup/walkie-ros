@@ -710,11 +710,16 @@ WholeBodyOutcome wholeBodyGoal(
     return false;
   };
 
-  // Arm alone: two calls on the arm's own group, which hold the lift where it is, then four
-  // on the arm and lift. Each alternates the current state and the rest seed.
+  // Arm alone: two calls on the arm's own group, which hold the lift where it is, and four
+  // on the arm and lift, the held ones first only for a goal near the hand's height (see
+  // whole_body_goal::holdLiftFirst). Each pair alternates the current state and the rest seed.
+  const bool hold_first =
+      whole_body_goal::holdLiftFirst(goal.translation().z(), current.getGlobalLinkTransform(tip).translation().z());
   for (int i = 0; i < 6; ++i) {
     moveit::core::RobotState solution(current);
-    if (!solve(current, i < 2 ? lift_held : arm, i < 2 ? i : i - 2, solution, nullptr)) continue;
+    const bool held = hold_first ? i < 2 : i >= 4;
+    const int seed = hold_first ? (i < 2 ? i : i - 2) : (i < 4 ? i : i - 4);
+    if (!solve(current, held ? lift_held : arm, seed, solution, nullptr)) continue;
     const auto p0 = Clock::now();
     auto outcome = plan(
         pipeline, scene, current, solution, arm_group, planning_time, wb_attempts,

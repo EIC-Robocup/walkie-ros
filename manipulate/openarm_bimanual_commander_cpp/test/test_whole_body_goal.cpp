@@ -6,6 +6,7 @@
 #include <cmath>
 #include <functional>
 #include <map>
+#include <optional>
 #include <random>
 #include <tuple>
 #include <vector>
@@ -281,6 +282,21 @@ TEST(WholeBodyGoal, WeightsDoNotChangeWhichBasePosesAreSampled)
     std::sort(ka.begin(), ka.end());
     std::sort(kb.begin(), kb.end());
     EXPECT_EQ(ka, kb);
+}
+
+TEST(WholeBodyGoal, HoldsTheLiftFirstOnlyForAGoalNearTheHandsHeight)
+{
+    // Turning the hand in place, and small moves up or down, keep the lift.
+    EXPECT_TRUE(whole_body_goal::holdLiftFirst(0.80, 0.80));
+    EXPECT_TRUE(whole_body_goal::holdLiftFirst(0.84, 0.80));
+    EXPECT_TRUE(whole_body_goal::holdLiftFirst(0.76, 0.80));
+    // Just past the 0.05 m band, up or down, the lift goes free first.
+    EXPECT_FALSE(whole_body_goal::holdLiftFirst(0.86, 0.80));
+    EXPECT_FALSE(whole_body_goal::holdLiftFirst(0.74, 0.80));
+    // The Chula side grasp: a pre-grasp at 0.862 m from the hand's home height, 0.468 m.
+    EXPECT_FALSE(whole_body_goal::holdLiftFirst(0.862, 0.468));
+    EXPECT_FALSE(whole_body_goal::holdLiftFirst(0.468, 0.862));
+    EXPECT_FALSE(whole_body_goal::holdLiftFirst(0.80, std::nullopt));
 }
 
 }  // namespace

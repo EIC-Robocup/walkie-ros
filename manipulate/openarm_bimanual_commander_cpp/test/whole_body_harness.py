@@ -21,6 +21,8 @@ import rclpy
 from rclpy.action import ActionClient
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
+from rclpy.time import Time
+from sensor_msgs.msg import JointState
 from std_msgs.msg import String
 from visualization_msgs.msg import InteractiveMarkerFeedback
 from visualization_msgs.srv import GetInteractiveMarkers
@@ -140,6 +142,8 @@ class CommanderClient:
             depth=1000, history=HistoryPolicy.KEEP_LAST, reliability=ReliabilityPolicy.RELIABLE,
             durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.node.create_subscription(String, '/stub_world/events', self.on_event, latched)
+        self.joint_state = None
+        self.node.create_subscription(JointState, '/joint_states', self.on_joint_state, 10)
         self.executor = MultiThreadedExecutor(num_threads=4)
         self.executor.add_node(self.node)
         threading.Thread(target=self.executor.spin, daemon=True).start()
@@ -151,6 +155,24 @@ class CommanderClient:
     def on_event(self, message):
         with self.lock:
             self.events.append(json.loads(message.data))
+
+    def on_joint_state(self, message):
+        with self.lock:
+            self.joint_state = (Time.from_msg(message.header.stamp), dict(zip(message.name, message.position)))
+
+    def joint_position(self, name, timeout=10.0):
+        """Return a joint's position from a joint state the stub world stamped after this call.
+
+        The stamp is compared with this node's clock, so both have to run on wall time.
+        """
+        after = self.node.get_clock().now()
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            with self.lock:
+                if self.joint_state is not None and self.joint_state[0] >= after:
+                    return self.joint_state[1][name]
+            time.sleep(0.02)
+        raise AssertionError('The stub world sent no joint state after the call')
 
     def wait_ready(self, timeout=240.0):
         """Wait for the commander. It starts last, so everything else is up by then."""
@@ -212,11 +234,15 @@ class CommanderClient:
             time.sleep(0.05)
         return False
 
-    def send_pose(self, group, target, frame='map', cartesian=False):
-        """Return the future of the goal handle of a pose goal."""
+    def send_pose(self, group, target, frame='map', cartesian=False, roll=0.0):
+        """Return the future of the goal handle of a pose goal.
+
+        The hand points forward. After the hand is pitched forward, roll turns it about
+        the vertical, so it points that far to the side.
+        """
         goal = GoToPose.Goal(
             group_name=group, x=float(target[0]), y=float(target[1]), z=float(target[2]),
-            roll=0.0, pitch=FORWARD_PITCH, yaw=0.0, cartesian_path=cartesian, frame_id=frame)
+            roll=float(roll), pitch=FORWARD_PITCH, yaw=0.0, cartesian_path=cartesian, frame_id=frame)
         return self.go_to_pose.send_goal_async(goal)
 
     @staticmethod
@@ -233,8 +259,8 @@ class CommanderClient:
         assert handle.accepted, 'The commander rejected a goal instead of aborting with a reason'
         return self.wait(handle.get_result_async(), timeout)
 
-    def pose(self, group, target, frame='map', cartesian=False, timeout=180.0):
-        return self.finish(self.send_pose(group, target, frame, cartesian), timeout).result
+    def pose(self, group, target, frame='map', cartesian=False, timeout=180.0, roll=0.0):
+        return self.finish(self.send_pose(group, target, frame, cartesian, roll), timeout).result
 
     def send_named(self, group, state):
         """Return the future of the goal handle of a named-state goal."""

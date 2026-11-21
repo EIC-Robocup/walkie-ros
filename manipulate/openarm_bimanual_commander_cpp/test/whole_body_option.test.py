@@ -103,6 +103,32 @@ class TestWholeBodyOption(unittest.TestCase):
         self.assertIn(harness.LEFT_ARM, self.client.controllers())
         self.assertEqual(self.client.base_goals(), [])
 
+    def test_turning_the_hand_at_its_height_keeps_the_lift(self):
+        # A goal within 0.05 m of the hand's height is solved with the lift held first.
+        self.client.command(joints={'lift_joint': 0.62})
+        self.client.settle()
+        target = (0.45, -0.25, 0.80)
+        first = self.client.pose('right_arm', target, frame='base_footprint')
+        self.assertTrue(first.success, first.status)
+        self.client.settle()
+        result = self.client.pose('whole_body_right', target, frame='base_footprint', roll=0.5)
+        self.assertTrue(result.success, result.status)
+        self.assertIn('base fixed', result.status)
+        # The plan ends anywhere within the joint goal tolerance, 1 mm. Freeing the lift
+        # first moved it by about 12 mm.
+        self.assertAlmostEqual(self.client.joint_position('lift_joint'), 0.62, delta=0.002)
+
+    def test_reaching_well_above_the_hand_raises_the_lift(self):
+        # From a low lift, the arm alone reaches this goal only by folding the elbow
+        # under the hand. A goal more than 0.05 m above the hand is solved with the lift
+        # free first.
+        self.client.command(joints={'lift_joint': 0.52})
+        self.client.settle()
+        result = self.client.pose('whole_body_right', (0.57, -0.21, 0.86), frame='base_footprint')
+        self.assertTrue(result.success, result.status)
+        self.assertIn('base fixed', result.status)
+        self.assertGreater(self.client.joint_position('lift_joint'), 0.60)
+
     def test_invalid_goal_weights_are_rejected(self):
         cases = (
             ('whole_body_weight_lift', -1.0),
