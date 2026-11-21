@@ -48,7 +48,11 @@ pulling. For day-to-day use, read
   first solves IK with the lift held at its height, so turning the hand there no longer
   lowers the lift. See
   [Tune whole-body goals](../guides/manipulation.md#tune-whole-body-goals).
-- **Changed 2026-11-22:** `move_group` now loads its OMPL planning plugin
+- **Changed 2026-11-22:** whole-body goals plan with `RRTConnectWholeBody`, RRTConnect
+  with a `range` of 2.0, in 4 parallel attempts, and plan a path that fails MoveIt's
+  final validation again in the small box instead of widening it to 5 m. In the
+  planning benchmark this cut the plans with a base detour or an arm swing from 47 to 9
+  of 288. Arm goals keep `RRTConnect`. `move_group` now loads its OMPL planning plugin
   from the commander package in every `base_mode`, which also offers AIT* and EIT*. See
   [Kinematics, planners, and controllers](../guides/manipulation.md#kinematics-planners-and-controllers).
 - **Result:** the MuJoCo demo passed all ten steps in the last run here and in six runs of

@@ -46,6 +46,17 @@ planner_configs:
   RRTConnect:
     type: geometric::RRTConnect
     range: 0.0
+  # RRTConnect for whole-body goals, the default of the commander's
+  # whole_body_planner_id. range is the longest step of one tree extension, in the
+  # group's joint-space distance. range 0.0 lets OMPL pick a fifth of the space's
+  # extent, about 5.4 for whole_body_left, so one step could cross most of the base
+  # box. In the planning benchmark, 2.0 cut whole-body plans with a base detour or an
+  # arm swing from 47 to 9 of 288. The commander's arm goals keep RRTConnect: on
+  # those, 2.0 tripled the plans that fail MoveIt's final validation, which arm goals
+  # do not retry and whole-body goals do.
+  RRTConnectWholeBody:
+    type: geometric::RRTConnect
+    range: 2.0
   RRT:
     type: geometric::RRT
     range: 0.0
@@ -117,6 +128,7 @@ left_arm_lift:
   default_planner_config: RRTConnect
   planner_configs:
     - RRTConnect
+    - RRTConnectWholeBody  # the whole-body goals' arm-only try plans on this group
     - RRT
     - RRTstar
     - BKPIECE
@@ -128,6 +140,7 @@ right_arm_lift:
   default_planner_config: RRTConnect
   planner_configs:
     - RRTConnect
+    - RRTConnectWholeBody  # the whole-body goals' arm-only try plans on this group
     - RRT
     - RRTstar
     - BKPIECE
@@ -144,7 +157,7 @@ both_arms_lift:
     - BKPIECE
     - TRRT
 # The commander selects the whole-body groups' planner with whole_body_planner_id,
-# and plans their arm-only try on left_arm_lift or
+# RRTConnectWholeBody by default, and plans their arm-only try on left_arm_lift or
 # right_arm_lift with the same planner, so each name here has to be listed there
 # too. RRTstar, AITstar and EITstar are optimizing planners that may find a shorter
 # base path. They use the whole planning time even after they find a path, so lower
@@ -154,16 +167,18 @@ both_arms_lift:
 # default_planner_config.
 whole_body_left:
   longest_valid_segment_fraction: 0.003
-  default_planner_config: RRTConnect
+  default_planner_config: RRTConnectWholeBody
   planner_configs:
+    - RRTConnectWholeBody
     - RRTConnect
     - RRTstar
     - AITstar
     - EITstar
 whole_body_right:
   longest_valid_segment_fraction: 0.003
-  default_planner_config: RRTConnect
+  default_planner_config: RRTConnectWholeBody
   planner_configs:
+    - RRTConnectWholeBody
     - RRTConnect
     - RRTstar
     - AITstar

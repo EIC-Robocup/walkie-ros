@@ -32,6 +32,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include <Eigen/Geometry>
@@ -479,19 +480,30 @@ struct PlanOutcome
   double hand_straight{0.0};    // distance between the hand's first and last positions, m
 };
 
-// The OMPL planner of every plan, set once from --planner-id before the first plan.
-// The commander's planner_id and whole_body_planner_id parameters both default to it.
+// The OMPL planner of the arm sections' plans, set once from --planner-id before the first
+// plan. The commander's planner_id parameter defaults to it.
 std::string planner_id = "RRTConnect";
+// The OMPL planner of the whole_body section's plans, arm-only and base, set once from
+// --wb-planner-id. The commander's whole_body_planner_id parameter defaults to it.
+std::string wb_planner_id = "RRTConnectWholeBody";
+// Planning attempts of every whole-body plan, arm-only and base, set once from --wb-attempts.
+// The default is WholeBodyOption's.
+int wb_attempts = 4;
+// From --wb-invalid-retries: how often a plan that fails ValidateSolution is planned again in
+// the same box. With 0, any failure in the 0.3 m box widens it to 5 m. With more, only a
+// failure other than INVALID_MOTION_PLAN widens it. The default is WholeBodyOption's.
+int wb_invalid_retries = 2;
 
 PlanOutcome plan(
     const planning_pipeline::PlanningPipeline & pipeline, const planning_scene::PlanningSceneConstPtr & scene,
     const moveit::core::RobotState & start, const moveit_msgs::msg::Constraints & goal, const std::string & group,
-    double seconds, int attempts, const Eigen::Vector2d & ws_min, const Eigen::Vector2d & ws_max)
+    double seconds, int attempts, const Eigen::Vector2d & ws_min, const Eigen::Vector2d & ws_max,
+    const std::string & planner = planner_id)
 {
   planning_interface::MotionPlanRequest req;
   req.group_name = group;
   req.pipeline_id = "ompl";
-  req.planner_id = planner_id;
+  req.planner_id = planner;
   req.allowed_planning_time = seconds;
   req.num_planning_attempts = attempts;
   req.max_velocity_scaling_factor = 1.0;
@@ -581,12 +593,13 @@ PlanOutcome plan(
 PlanOutcome plan(
     const planning_pipeline::PlanningPipeline & pipeline, const planning_scene::PlanningSceneConstPtr & scene,
     const moveit::core::RobotState & start, const moveit::core::RobotState & goal, const std::string & group,
-    double seconds, int attempts, const Eigen::Vector2d & ws_min, const Eigen::Vector2d & ws_max)
+    double seconds, int attempts, const Eigen::Vector2d & ws_min, const Eigen::Vector2d & ws_max,
+    const std::string & planner = planner_id)
 {
   return plan(
       pipeline, scene, start,
       kinematic_constraints::constructGoalConstraints(goal, start.getRobotModel()->getJointModelGroup(group), 0.001),
-      group, seconds, attempts, ws_min, ws_max);
+      group, seconds, attempts, ws_min, ws_max, planner);
 }
 
 // A pose goal for `link` the way MoveGroupInterface::setPoseTarget builds it, with the
@@ -647,6 +660,7 @@ struct WholeBodyOutcome
   std::string result;  // arm_only, base_moved, no_base_pose, plan_failed
   double total_ms{0.0}, ik_ms{0.0}, plan_ms{0.0};
   int ik_calls{0}, samples_tried{0}, samples_with_ik{0}, samples_on_limit{0}, samples_clear{0}, plans_tried{0};
+  int wide_box_plans{0};  // base plans in the 5 m box
   PlanOutcome path;  // the plan that succeeded
   // The goal that was planned to, for arm_only and base_moved.
   whole_body_goal::Motion motion;
@@ -702,11 +716,18 @@ WholeBodyOutcome wholeBodyGoal(
     moveit::core::RobotState solution(current);
     if (!solve(current, i < 2 ? lift_held : arm, i < 2 ? i : i - 2, solution, nullptr)) continue;
     const auto p0 = Clock::now();
-    const auto outcome = plan(
-        pipeline, scene, current, solution, arm_group, planning_time, 1, Eigen::Vector2d(base[0] - 1.0, base[1] - 1.0),
-        Eigen::Vector2d(base[0] + 1.0, base[1] + 1.0));
-    out.plan_ms += msSince(p0);
+    auto outcome = plan(
+        pipeline, scene, current, solution, arm_group, planning_time, wb_attempts,
+        Eigen::Vector2d(base[0] - 1.0, base[1] - 1.0), Eigen::Vector2d(base[0] + 1.0, base[1] + 1.0), wb_planner_id);
     ++out.plans_tried;
+    for (int r = 0; r < wb_invalid_retries && outcome.code == moveit_msgs::msg::MoveItErrorCodes::INVALID_MOTION_PLAN;
+         ++r) {
+      outcome = plan(
+          pipeline, scene, current, solution, arm_group, planning_time, wb_attempts,
+          Eigen::Vector2d(base[0] - 1.0, base[1] - 1.0), Eigen::Vector2d(base[0] + 1.0, base[1] + 1.0), wb_planner_id);
+      ++out.plans_tried;
+    }
+    out.plan_ms += msSince(p0);
     if (outcome.ok) {
       out.result = "arm_only";
       out.path = outcome;
@@ -761,15 +782,24 @@ WholeBodyOutcome wholeBodyGoal(
     const Eigen::Vector2d lo(std::min(base[0], sample[0]), std::min(base[1], sample[1]));
     const Eigen::Vector2d hi(std::max(base[0], sample[0]), std::max(base[1], sample[1]));
     const auto p0 = Clock::now();
-    auto outcome = plan(
-        pipeline, scene, current, solution, body_group, std::min(2.0, planning_time), 1,
-        lo - Eigen::Vector2d(0.3, 0.3), hi + Eigen::Vector2d(0.3, 0.3));
-    ++out.plans_tried;
-    if (!outcome.ok) {
-      outcome = plan(
-          pipeline, scene, current, solution, body_group, planning_time, 1, lo - Eigen::Vector2d(5.0, 5.0),
-          hi + Eigen::Vector2d(5.0, 5.0));
-      ++out.plans_tried;
+    constexpr int kInvalid = moveit_msgs::msg::MoveItErrorCodes::INVALID_MOTION_PLAN;
+    // As WholeBodyOption::planRetryingInvalid: plan, then plan again in the same box while
+    // the plan fails validation.
+    const auto plan_in_box = [&](double margin, double seconds) {
+      PlanOutcome outcome;
+      for (int r = 0; r <= wb_invalid_retries && (r == 0 || outcome.code == kInvalid); ++r) {
+        ++out.plans_tried;
+        outcome = plan(
+            pipeline, scene, current, solution, body_group, seconds, wb_attempts,
+            lo - Eigen::Vector2d(margin, margin), hi + Eigen::Vector2d(margin, margin), wb_planner_id);
+      }
+      return outcome;
+    };
+    auto outcome = plan_in_box(0.3, std::min(2.0, planning_time));
+    if (!outcome.ok && (wb_invalid_retries == 0 || outcome.code != kInvalid)) {
+      const int before = out.plans_tried;
+      outcome = plan_in_box(5.0, planning_time);
+      out.wide_box_plans += out.plans_tried - before;
     }
     out.plan_ms += msSince(p0);
     // WholeBodyOption::planWithSampledBase rejects a plan that spins, see there.
@@ -990,6 +1020,9 @@ int run(int argc, char ** argv)
     else if (arg == "--pad-links") pad_links_arg = next();
     else if (arg == "--wb-clearances") wb_clearances_arg = next();
     else if (arg == "--planner-id") planner_id = next();
+    else if (arg == "--wb-planner-id") wb_planner_id = next();
+    else if (arg == "--wb-attempts") wb_attempts = std::stoi(next());
+    else if (arg == "--wb-invalid-retries") wb_invalid_retries = std::stoi(next());
   }
   // Each clearance in cm as the target names spell it, such as "_c03_".
   std::vector<std::string> wb_clearances;
@@ -1071,7 +1104,11 @@ int run(int argc, char ** argv)
   const auto * arm = model->getJointModelGroup(arm_group);
   // MoveIt plans a planner that a group does not list with the group's default and only
   // logs a warning, which would put the default's numbers under this planner's name.
-  for (const auto & group : {arm_group, body_group}) {
+  const std::vector<std::tuple<std::string, std::string, std::string>> planner_uses = {
+      {"--planner-id", planner_id, arm_group},
+      {"--wb-planner-id", wb_planner_id, arm_group},
+      {"--wb-planner-id", wb_planner_id, body_group}};
+  for (const auto & [flag, planner, group] : planner_uses) {
     rclcpp::Parameter listed;
     const auto name = "ompl." + group + ".planner_configs";
     if (!node->get_parameter(name, listed) ||
@@ -1080,9 +1117,9 @@ int run(int argc, char ** argv)
       return 1;
     }
     const auto planners = listed.as_string_array();
-    if (std::find(planners.begin(), planners.end(), planner_id) == planners.end()) {
+    if (std::find(planners.begin(), planners.end(), planner) == planners.end()) {
       RCLCPP_FATAL(
-          node->get_logger(), "--planner-id %s is not in %s of ompl_planning.yaml", planner_id.c_str(),
+          node->get_logger(), "%s %s is not in %s of ompl_planning.yaml", flag.c_str(), planner.c_str(),
           group.c_str());
       return 1;
     }
@@ -1116,12 +1153,17 @@ int run(int argc, char ** argv)
          << quote(param("ompl." + arm_group + ".longest_valid_segment_fraction"))
          << ",\"segment_fraction_body\":"
          << quote(param("ompl." + body_group + ".longest_valid_segment_fraction"))
-         << ",\"planner_id\":" << quote(planner_id) << ",\"planning_time\":" << planning_time
+         << ",\"planner_id\":" << quote(planner_id) << ",\"wb_planner_id\":" << quote(wb_planner_id)
+         << ",\"planning_time\":" << planning_time
          << ",\"ik_calls\":" << ik_calls << ",\"quick\":" << quick
          << ",\"pose_times\":" << quote(pose_times_arg) << ",\"ik_first_times\":" << quote(ik_first_times_arg)
          << ",\"pose_repeats\":" << pose_repeats << ",\"wb_presets\":" << quote(wb_presets_arg)
          << ",\"finger_padding\":" << finger_padding << ",\"pad_links\":" << quote(pad_links_arg)
-         << ",\"wb_clearances\":" << quote(wb_clearances_arg) << "}";
+         << ",\"wb_clearances\":" << quote(wb_clearances_arg) << ",\"wb_attempts\":" << wb_attempts
+         << ",\"wb_invalid_retries\":" << wb_invalid_retries
+         << ",\"rrtconnect_range\":" << quote(param("ompl.planner_configs.RRTConnect.range"))
+         << ",\"rrtconnect_whole_body_range\":" << quote(param("ompl.planner_configs.RRTConnectWholeBody.range"))
+         << "}";
   std::cout << "config " << config.str() << std::endl;
 
   std::vector<SceneSpec> scenes;
@@ -1566,7 +1608,7 @@ int run(int argc, char ** argv)
                << ",\"plan_ms\":" << out.plan_ms << ",\"ik_calls\":" << out.ik_calls
                << ",\"samples_tried\":" << out.samples_tried << ",\"samples_with_ik\":" << out.samples_with_ik
                << ",\"samples_on_limit\":" << out.samples_on_limit << ",\"samples_clear\":" << out.samples_clear
-               << ",\"plans_tried\":" << out.plans_tried
+               << ",\"plans_tried\":" << out.plans_tried << ",\"wide_box_plans\":" << out.wide_box_plans
                << ",\"base_travel\":" << p.base_travel
                << ",\"joint_path\":" << p.joint_path << ",\"duration_s\":" << p.duration_s
                << ",\"base_turn\":" << p.base_turn << ",\"base_offline\":" << p.base_offline

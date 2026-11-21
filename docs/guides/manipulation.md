@@ -1168,7 +1168,7 @@ take effect on the next goal. `base_mode` is read once, at startup.
 | Parameter | Default | Meaning |
 | --- | --- | --- |
 | `base_mode` | `fixed` | `fixed`, `map`, or `whole_body`, see [Choose the base model](#choose-the-base-model) |
-| `whole_body_planner_id` | `RRTConnect` | OMPL planner of a whole-body goal, and of its arm-only first try. The `whole_body_*` groups list `RRTConnect`, `RRTstar`, `AITstar`, and `EITstar`, and so do `left_arm_lift` and `right_arm_lift`, where the arm-only try plans. For any other name, MoveIt logs a warning and plans the whole-body part with RRTConnect. The last three use the whole planning time even after they find a path, so lower `whole_body_planning_time` when you pick one. |
+| `whole_body_planner_id` | `RRTConnectWholeBody` | OMPL planner of a whole-body goal, and of its arm-only first try. `RRTConnectWholeBody` is RRTConnect with a `range` of 2.0, see [Kinematics, planners, and controllers](#kinematics-planners-and-controllers). The `whole_body_*` groups list it, `RRTConnect`, `RRTstar`, `AITstar`, and `EITstar`, and so do `left_arm_lift` and `right_arm_lift`, where the arm-only try plans. Names are case-sensitive: for a name a group does not list, such as `RRTconnect`, MoveIt logs a warning and plans with the group's default. The last three use the whole planning time even after they find a path, so lower `whole_body_planning_time` when you pick one. |
 | `whole_body_planning_time` | `5.0` | Planning time per sampled base pose, in seconds. The first 2 s at most go to the small box, see below. |
 | `whole_body_velocity_scaling` | `1.0` | Velocity scaling of a plan that moves the base, in (0, 1] |
 | `whole_body_acceleration_scaling` | `1.0` | Acceleration scaling of a plan that moves the base, in (0, 1] |
@@ -1204,10 +1204,16 @@ and `max_acceleration_scaling_factor`. The base limits are `virtual_joint/*` in
        by the cost in [Tune whole-body goals](#tune-whole-body-goals), and plans to up to
        five, cheapest first.
     5. Each plan first runs in a small box, 0.3 m around the start and the end of the
-       move, for at most 2 s. Only if that fails does it run in a 5 m box. RRTConnect
-       samples the base uniformly in the box, and path simplification does not always
-       remove a waypoint far off the straight line. A 5 m box alone gave 2.18 m of
-       travel for a 1.02 m displacement.
+       move, for at most 2 s. Only if it finds no path there does it run in a 5 m box.
+       RRTConnect samples the base uniformly in the box, and path simplification does
+       not always remove a waypoint far off the straight line. A 5 m box alone gave
+       2.18 m of travel for a 1.02 m displacement. A plan that fails MoveIt's final
+       validation (`INVALID_MOTION_PLAN`) did find a path, so it is planned again in the
+       same box, up to two more times, and the box does not grow. In the planning
+       benchmark, growing the box after a failed validation caused every base path more
+       than 0.25 m off the straight line. Every plan of a whole-body goal, the arm-only
+       try of step 3 too, runs 4 planning attempts in parallel and retries a failed
+       validation this way.
     6. It runs the gate's Nav2 check again and compares the base with where it was at
        step 3, because planning takes seconds and the first check is old by then.
     7. It reports the motion on its heartbeat at once and sends the plan 50 ms later, so
@@ -1494,9 +1500,10 @@ Named states, for `go_to_home` and for the MoveIt RViz panel:
 
 - **Inverse kinematics:** TRAC-IK, set in `config/kinematics.yaml`. The
   plugin comes from `ros-jazzy-trac-ik-kinematics-plugin` in `pixi.toml`.
-- **Planner:** `RRTConnect` for every arm group, set in
-  `config/ompl_planning.yaml`. The commander can switch planners at runtime
-  with its `planner_id` parameter.
+- **Planner:** `RRTConnect` for every arm group and `RRTConnectWholeBody` for
+  the `whole_body_*` groups, set in `config/ompl_planning.yaml`. The commander
+  can switch planners at runtime with its `planner_id` and
+  `whole_body_planner_id` parameters.
 - **Controllers:** `config/moveit_controllers.yaml` tells MoveIt which
   controller actions to use. MoveIt does not start or switch these
   controllers; the launch file or bringup must spawn them.
@@ -1510,7 +1517,7 @@ Named states, for `go_to_home` and for the MoveIt RViz panel:
 
 ??? info "OMPL planners and collision-check density"
     `config/ompl_planning.yaml` configures the planners RRTConnect,
-    RRT, RRTstar, BKPIECE, AITstar, EITstar, and TRRT. Its
+    RRTConnectWholeBody, RRT, RRTstar, BKPIECE, AITstar, EITstar, and TRRT. Its
     planning plugin is `openarm_bimanual_commander_cpp/InformedTreesPlanner`:
     MoveIt's `ompl_interface/OMPLPlanner` plus the OMPL planners MoveIt 2.12.4
     does not register, which otherwise fail with `Unknown planner`. Of those, only
@@ -1524,22 +1531,30 @@ Named states, for `go_to_home` and for the MoveIt RViz panel:
     obstacles between checked points. A smaller value is safer and costs more
     planning time.
 
-    The `whole_body_*` groups use the same value. They list RRTConnect, their
-    default, and the optimizing
+    The `whole_body_*` groups use the same value. Their default is
+    RRTConnectWholeBody, and they also list RRTConnect and the optimizing
     planners RRTstar, AITstar, and EITstar, which the commander's
-    `whole_body_planner_id` selects. They have no IK
-    solver of their own: the commander solves IK on the `*_arm_lift` group with the
-    base held at a sampled pose.
+    `whole_body_planner_id` selects. They have no IK solver of their own: the
+    commander solves IK on the `*_arm_lift` group with the base held at a sampled
+    pose.
 
-    In the planning benchmark's 72 whole-body goals (`scenes:=boxes,octomap:0.03
-    wb_clearances:=15`, 3 cm padding on every arm link, the weights of
-    `commander.launch.py`), RRTConnect and RRTstar reached every goal. RRTConnect took
-    1.6 s per goal at the median and 2.2 s at the 90th percentile. RRTstar with
-    the 5 s planning time took 3.7 s and 11.5 s, because it uses the whole 2 s of
-    the small box and fails there more often. It made the median base path no
-    shorter. It cut the longest detour from 1.13 m to 0.13 m; RRTConnect had one
-    detour over 0.2 m in 72 goals. RRTstar with a 2 s planning time was as slow
-    and had a 0.73 m detour. EITstar took 3.5 s
+    RRTConnectWholeBody is RRTConnect with `range: 2.0`, the longest step of one
+    tree extension in the group's joint-space distance. With `range: 0.0`, OMPL
+    picks a fifth of the space's extent, about 5.4 for `whole_body_left`, so one
+    step can cross most of the base box and swing the arm with it. In the
+    planning benchmark, 2.0 cut the whole-body plans with a base detour or an arm
+    swing from 47 to 9 of 288. Arm goals keep RRTConnect: on those, 2.0 cut arm
+    swings too, but raised the plans that fail MoveIt's final validation from 13
+    to 40 of 252. A whole-body goal plans such a failure again, see
+    [How a whole-body goal runs](#whole-body-parameters); an arm goal does not.
+
+    In the planning benchmark's 72 whole-body goals of 2026-11-21
+    (`scenes:=boxes,octomap:0.03 wb_clearances:=15`, 3 cm padding on every arm
+    link, the weights of `commander.launch.py`), RRTConnect with `range: 0.0`
+    took 1.6 s per goal at the median and 2.2 s at the 90th percentile. RRTstar
+    with the 5 s planning time took 3.7 s and 11.5 s, because it uses the whole
+    2 s of the small box and fails there more often. It made the median base path
+    no shorter, and with a 2 s planning time it was as slow. EITstar took 3.5 s
     for the same motion as RRTConnect, and on arm pose goals at 5 s it gave
     motions 1 s longer and missed 3 of 32 goals with boxes.
 
@@ -1699,7 +1714,10 @@ file; the results are complete.
     | `scenes` | `empty,boxes,octomap:0.03,octomap:0.02` | `octomap:<resolution>` fills an octomap from the box faces |
     | `sections` | all eight | Comma-separated |
     | `planning_time` | `5.0` | Planning time per plan, in seconds |
-    | `planner_id` | `RRTConnect` | OMPL planner of every plan. The benchmark refuses a planner that `ompl_planning.yaml` does not list for both `left_arm_lift` and `whole_body_left`, since MoveIt would plan it with RRTConnect. |
+    | `planner_id` | `RRTConnect` | OMPL planner of the arm sections' plans, the commander's `planner_id`. The benchmark refuses a planner that `ompl_planning.yaml` does not list for `left_arm_lift`, since MoveIt would plan it with the group's default. |
+    | `wb_planner_id` | `RRTConnectWholeBody` | OMPL planner of the `whole_body` section's plans, the commander's `whole_body_planner_id`. It must be listed for both `left_arm_lift` and `whole_body_left`. |
+    | `rrtconnect_range` | from `ompl_planning.yaml` | `range` of both `RRTConnect` and `RRTConnectWholeBody`. `0` lets OMPL pick a fifth of the space's extent |
+    | `wb_attempts`, `wb_invalid_retries` | `4`, `2` | Planning attempts of every whole-body plan, and how many times a plan that fails MoveIt's final validation plans again in the same box, as in the commander. `wb_invalid_retries:=0` widens the box on any failure, as before 2026-11-22 |
     | `ik_calls`, `plan_trials` | `16`, `3` | IK calls per target in the `ik` section, and single-attempt plans per IK solution in the `arm_plan` section |
     | `attempt_counts`, `attempt_goals` | `1,4,10000`, `4` | For the `attempts` section |
     | `pose_times` | `1.5,5` | Planning times of the `pose_plan` section |
@@ -1860,7 +1878,8 @@ goal states by IK from random seeds, and many of those solutions put the lift be
     parameterization's corner blend tolerance (`path_tolerance`) did not remove them
     in a run without the finger padding. MoveIt warns that this tolerance is not
     supported for a group that mixes revolute joints with the prismatic lift.
-    Whole-body goals sample another base pose after such a failure.
+    Whole-body goals plan to the same goal up to twice more after such a failure,
+    and then sample another base pose.
 
 ## Known issues
 

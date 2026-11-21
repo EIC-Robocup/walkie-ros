@@ -110,7 +110,7 @@ public:
       rng_(std::random_device{}())
     {
         base_mode_ = node_->declare_parameter<std::string>("base_mode", "fixed");
-        planner_id_ = node_->declare_parameter<std::string>("whole_body_planner_id", "RRTConnect");
+        planner_id_ = node_->declare_parameter<std::string>("whole_body_planner_id", "RRTConnectWholeBody");
         planning_time_ = node_->declare_parameter<double>("whole_body_planning_time", 5.0);
         velocity_scaling_ = node_->declare_parameter<double>("whole_body_velocity_scaling", 1.0);
         acceleration_scaling_ = node_->declare_parameter<double>("whole_body_acceleration_scaling", 1.0);
@@ -438,7 +438,7 @@ public:
         if (solveForArmAlone(entry, goal, base, settings.rest, joints)) {
             setStartToCurrent(entry.arm);
             if (entry.arm->setJointValueTarget(joints) &&
-                entry.arm->plan(plan) == moveit::core::MoveItErrorCode::SUCCESS) {
+                planRetryingInvalid(*entry.arm, plan, canceled) == moveit::core::MoveItErrorCode::SUCCESS) {
                 runner = entry.arm;
             } else {
                 RCLCPP_INFO(
@@ -645,6 +645,25 @@ private:
                std::isfinite(p.orientation.z) && std::isfinite(p.orientation.w);
     }
 
+    // Plans, and plans again while MoveIt's final validation rejects the plan
+    // (INVALID_MOTION_PLAN), up to kInvalidPlanRetries times. Such a plan shows that a path
+    // exists, so another try with the same goal and base box usually passes, where giving up
+    // moves on to another base pose or widens the base box.
+    moveit::core::MoveItErrorCode planRetryingInvalid(
+        MoveGroupInterface & group, MoveGroupInterface::Plan & plan, const CancelCheck & canceled)
+    {
+        auto code = group.plan(plan);
+        for (int retry = 1; retry <= kInvalidPlanRetries &&
+                            code == moveit::core::MoveItErrorCode::INVALID_MOTION_PLAN && !canceled();
+             ++retry) {
+            RCLCPP_INFO(
+                node_->get_logger(), "[%s] Plan failed validation: planning again (%d of %d)",
+                group.getName().c_str(), retry, kInvalidPlanRetries);
+            code = group.plan(plan);
+        }
+        return code;
+    }
+
     void applyPlanningParameters()
     {
         // Read before taking the lock: the parameter callback holds the node's
@@ -656,11 +675,13 @@ private:
             (void)name;
             entry.body->setPlannerId(planner_id_);
             entry.body->setPlanningTime(planning_time_);
+            entry.body->setNumPlanningAttempts(kPlanningAttempts);
             entry.body->setMaxVelocityScalingFactor(velocity_scaling_);
             entry.body->setMaxAccelerationScalingFactor(acceleration_scaling_);
             entry.body->setGoalJointTolerance(goal_joint_tolerance_);
             entry.arm->setPlannerId(planner_id_);
             entry.arm->setPlanningTime(planning_time_);
+            entry.arm->setNumPlanningAttempts(kPlanningAttempts);
             // A goal the arm can reach alone moves at the speed of any other arm goal.
             entry.arm->setMaxVelocityScalingFactor(arm_velocity);
             entry.arm->setMaxAccelerationScalingFactor(arm_acceleration);
@@ -1185,16 +1206,20 @@ private:
             // does not always remove a waypoint far off the straight line. A 5 m box gave
             // 2.18 m of travel for a 1.02 m displacement, through space the camera may not
             // have seen. So the small box around the straight line comes first, and the
-            // large one only finds a way around an obstacle.
+            // large one only finds a way around an obstacle. A plan that failed validation
+            // did find a path in the small box, so it does not widen the box: in the
+            // planning benchmark, that widening caused every base path more than 0.25 m
+            // off the straight line.
             const auto plan_in_box = [&](double margin, double seconds) {
                 entry.body->setPlanningTime(seconds);
                 entry.body->setWorkspace(
                     std::min(base[0], sample[0]) - margin, std::min(base[1], sample[1]) - margin, -1.0,
                     std::max(base[0], sample[0]) + margin, std::max(base[1], sample[1]) + margin, 3.0);
-                return entry.body->plan(plan);
+                return planRetryingInvalid(*entry.body, plan, canceled);
             };
             auto code = plan_in_box(0.3, std::min(2.0, planning_time));
-            if (code != moveit::core::MoveItErrorCode::SUCCESS && !canceled()) {
+            if (code != moveit::core::MoveItErrorCode::SUCCESS &&
+                code != moveit::core::MoveItErrorCode::INVALID_MOTION_PLAN && !canceled()) {
                 code = plan_in_box(5.0, planning_time);
             }
             if (code != moveit::core::MoveItErrorCode::SUCCESS) {
@@ -1470,6 +1495,14 @@ private:
     rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr alive_pub_;
     rclcpp::TimerBase::SharedPtr alive_timer_;
     std::function<void()> on_motion_success_;
+
+    // Planning attempts of each whole-body plan. MoveIt runs them in parallel threads, stops
+    // once each has found a path and combines their paths, so a plan takes about as long as
+    // one attempt. In the planning benchmark, 4 attempts halved the plans that failed
+    // validation.
+    static constexpr unsigned int kPlanningAttempts = 4;
+    // How often planRetryingInvalid plans again after INVALID_MOTION_PLAN.
+    static constexpr int kInvalidPlanRetries = 2;
 
     std::map<std::string, Entry> entries_;
     std::string base_mode_;

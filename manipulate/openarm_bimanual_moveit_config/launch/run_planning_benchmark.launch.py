@@ -57,6 +57,9 @@ def _make_nodes(context: LaunchContext):
         for name, entry in params["ompl"].items():
             if isinstance(entry, dict) and "longest_valid_segment_fraction" in entry:
                 entry["longest_valid_segment_fraction"] = float(arg("segment_fraction"))
+    if arg("rrtconnect_range"):
+        for name in ("RRTConnect", "RRTConnectWholeBody"):
+            params["ompl"]["planner_configs"][name]["range"] = float(arg("rrtconnect_range"))
     if arg("totg_path_tolerance"):
         # Read by AddTimeOptimalParameterization as ompl.totg.path_tolerance.
         params["ompl"].setdefault("totg", {})["path_tolerance"] = float(arg("totg_path_tolerance"))
@@ -80,6 +83,9 @@ def _make_nodes(context: LaunchContext):
         "--pad-links", arg("pad_links"),
         "--wb-clearances", arg("wb_clearances"),
         "--planner-id", arg("planner_id"),
+        "--wb-planner-id", arg("wb_planner_id"),
+        "--wb-attempts", arg("wb_attempts"),
+        "--wb-invalid-retries", arg("wb_invalid_retries"),
     ]
     if arg("quick").lower() == "true":
         command.append("--quick")
@@ -131,8 +137,15 @@ def generate_launch_description():
             DeclareLaunchArgument(
                 "planner_id",
                 default_value="RRTConnect",
-                description="OMPL planner of every plan. It must be listed for left_arm_lift and "
-                "whole_body_left in ompl_planning.yaml.",
+                description="OMPL planner of the arm sections' plans. It must be listed for "
+                "left_arm_lift in ompl_planning.yaml.",
+            ),
+            DeclareLaunchArgument(
+                "wb_planner_id",
+                default_value="RRTConnectWholeBody",
+                description="OMPL planner of the whole_body section's plans, the commander's "
+                "whole_body_planner_id. It must be listed for left_arm_lift and whole_body_left in "
+                "ompl_planning.yaml.",
             ),
             DeclareLaunchArgument(
                 "attempt_goals",
@@ -201,6 +214,25 @@ def generate_launch_description():
                 "segment_fraction",
                 default_value="",
                 description="Override longest_valid_segment_fraction of every OMPL group.",
+            ),
+            DeclareLaunchArgument(
+                "rrtconnect_range",
+                default_value="",
+                description="Override the range of RRTConnect and RRTConnectWholeBody, the longest "
+                "step of one tree extension in the planning group's joint-space distance. 0 lets OMPL "
+                "pick a fifth of the space's extent.",
+            ),
+            DeclareLaunchArgument(
+                "wb_attempts",
+                default_value="4",
+                description="Planning attempts of every whole-body plan, 4 in the commander.",
+            ),
+            DeclareLaunchArgument(
+                "wb_invalid_retries",
+                default_value="2",
+                description="Plan again in the same box after INVALID_MOTION_PLAN this many times, and "
+                "widen the 0.3 m base box to 5 m only on other failures, 2 in the commander. 0 widens "
+                "on any failure.",
             ),
             DeclareLaunchArgument(
                 "totg_path_tolerance",
