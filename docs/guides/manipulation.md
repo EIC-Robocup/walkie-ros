@@ -1280,7 +1280,12 @@ and `max_acceleration_scaling_factor`. The base limits are `virtual_joint/*` in
       3.5 m in the demo). Anything farther is unknown, and unknown plans as free.
     - starts `cloud_floor_gate.py`, which decimates the cloud and keeps the base out of
       collision with the floor. A floor return moves out along its ray past the updater's
-      range, so it clears the voxels on the way and marks nothing.
+      range, so it clears the voxels on the way and marks nothing. `moveit_only.launch.py`
+      sets its `floor_height` to 0.20 m above the floor under the robot, measured in
+      `base_footprint`; the node's default is 0.05 m. Anything lower, such as a box on
+      the floor, a stool or a person's feet, plans as free space, for the base as well
+      as the arms. The node reads `floor_height` once at startup, so change it in the
+      launch file and restart MoveIt, then the commander.
     - starts `octomap_jump_guard.py`, which clears the octomap when `map` to `odom` jumps
       by more than 0.1 m or 0.1 rad.
     - sets `padding_offset` to 0.10 m, because the self-filter mask is built from the

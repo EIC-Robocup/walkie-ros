@@ -83,7 +83,10 @@ def _planar_scene_nodes(hardware_type, point_cloud_topic, use_sim_time):
             package="openarm_bimanual_moveit_config",
             executable="cloud_floor_gate.py",
             output="screen",
-            parameters=[{"use_sim_time": use_sim_time}],
+            # Returns within 0.20 m of the floor become free rays, so floor speckle and
+            # low clutter never block the base. See "The octomap in map" in
+            # docs/guides/manipulation.md.
+            parameters=[{"use_sim_time": use_sim_time, "floor_height": 0.20}],
             remappings=[("cloud_in", point_cloud_topic), ("cloud_out", _GATED_CLOUD_TOPIC)],
         )
     )
