@@ -799,11 +799,19 @@ cost = base_xy × base travel (m) + base_yaw × base turn (rad) + lift × lift t
 ```
 
 A higher weight makes its part move less, at the cost of the others. Only the ratios
-matter: doubling every weight picks the same pose. The defaults weigh base travel and,
-at 0.3, the arm's distance from `rest_pose`, a reach over a table (see
+matter: doubling every weight picks the same pose. The node's defaults weigh base
+travel and, at 0.3, the arm's distance from `rest_pose`, a reach over a table (see
 [Planning groups and named states](#planning-groups-and-named-states)). The robot
 stands near the target, and goal postures stay near `rest_pose` where a little more
 base travel allows it.
+
+`commander.launch.py` changes three of them, so the base moves more, the lift less,
+and the wrist more than the shoulder and elbow: `whole_body_weight_base_xy` 0.5,
+`whole_body_weight_lift` 2.0, and `whole_body_weight_arm_joints` 0.1 on joint1 to
+joint4 and 0.0 on the wrist joints. In the benchmark this cut lift travel by about a
+third, for 6 cm more base travel, see
+[Compare weights in the benchmark](#compare-weights-in-the-benchmark). Every launch
+file that includes it, such as `whole_body_demo.launch.py`, gets these values.
 
 | You want | Set |
 | --- | --- |
@@ -884,6 +892,28 @@ one value for all seven joints or seven values separated by `/`
 (`arm=0.3/0/0/0/0/0/0`). Keys left out keep the commander's defaults. The console
 prints the mean motion of each preset over the goals it reached, and the JSON file
 has the motion and cost of every goal.
+
+??? info "Results of 2026-11-21: the launch file's weights"
+    `scenes:=boxes`, the 18 whole-body targets from 1 m before the table, with the idle
+    arm in `home` and in `standby`: 36 goals per preset, and every preset reached all of
+    them. Every preset keeps `rest=0.3` and `rest_pose`. The last column counts the goals
+    whose base pose differs from the first row's.
+
+    | Preset | Median time | Base travel | Base turn | Lift travel | Arm motion | From the rest state | Other pose |
+    | --- | --- | --- | --- | --- | --- | --- | --- |
+    | The node's defaults | 1.72 s | 0.70 m | 0.58 rad | 0.19 m | 4.24 rad | 3.50 rad | |
+    | `base_xy=0.5 lift=2.0 arm=0.1/0.1/0.1/0.1/0/0/0`, the launch file's | 1.68 s | 0.76 m | 0.58 rad | 0.13 m | 4.18 rad | 3.58 rad | 35 |
+    | `lift=3.0` | 1.67 s | 0.71 m | 0.53 rad | 0.13 m | 4.43 rad | 3.77 rad | 34 |
+    | `base_xy=0.5 lift=4.0 arm=0.2/0.2/0.2/0.2/0/0/0` | 1.73 s | 0.75 m | 0.54 rad | 0.12 m | 4.40 rad | 3.76 rad | 33 |
+
+    - The launch file's weights cut lift travel from 0.19 to 0.13 m, about 2 s less
+      lift motion at 0.03 m/s, for 6 cm more base travel. The arm moves no more.
+    - A lift weight alone cuts the lift as much, but moves the arm 0.2 rad more and
+      ends it further from `rest_pose`. Doubling the weights gains 1 cm of lift.
+    - The benchmark records the arm's total motion, not each joint's, so it does not
+      show how much of the motion moved from the shoulder and elbow to the wrist.
+    - The weights only rank the sampled base poses. A target the arm reaches from the
+      current base pose never gets here, and there the lift moves as IK solves it.
 
 ??? info "Results of 2026-11-17: rest weights with `rest_pose`"
     The same 72 goals as on 2026-11-16, below, and every preset reached all of them.
@@ -1079,10 +1109,10 @@ take effect on the next goal. `base_mode` is read once, at startup.
 | `whole_body_goal_joint_tolerance` | `0.001` | Joint tolerance of the goal |
 | `whole_body_execution_margin` | `15.0` | Seconds added to 1.5 times the planned duration for the execution deadline, on the node's clock |
 | `whole_body_rest_state` | `rest_pose` | Named state of both `left_arm_lift` and `right_arm_lift`: the IK seed, and the posture `whole_body_weight_rest` pulls toward. Its lift value is ignored. |
-| `whole_body_weight_base_xy` | `1.0` | Cost per meter of base travel, in a straight line |
+| `whole_body_weight_base_xy` | `1.0` | Cost per meter of base travel, in a straight line. `commander.launch.py` sets `0.5`. |
 | `whole_body_weight_base_yaw` | `0.0` | Cost per radian of base turn |
-| `whole_body_weight_lift` | `0.0` | Cost per meter of lift travel |
-| `whole_body_weight_arm_joints` | seven `0.0` | Cost per radian of each joint of the reaching arm, joint1 to joint7 |
+| `whole_body_weight_lift` | `0.0` | Cost per meter of lift travel. `commander.launch.py` sets `2.0`. |
+| `whole_body_weight_arm_joints` | seven `0.0` | Cost per radian of each joint of the reaching arm, joint1 to joint7. `commander.launch.py` sets `0.1` on joint1 to joint4. |
 | `whole_body_weight_rest` | `0.3` | Cost per radian between the goal's arm joints and `whole_body_rest_state`, summed over the seven joints |
 | `whole_body_candidates` | `8` | Most usable base poses the search holds and compares before it plans the cheapest. More can find a cheaper pose, for more IK calls. |
 

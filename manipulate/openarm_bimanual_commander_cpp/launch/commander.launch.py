@@ -33,6 +33,14 @@ def _make_commander(context: LaunchContext, base_mode_lc):
             {"base_mode": base_mode},
             {"plan_only": ParameterValue(LaunchConfiguration("plan_only"), value_type=bool)},
             {"use_sim_time": ParameterValue(LaunchConfiguration("use_sim_time"), value_type=bool)},
+            # Whole-body goals: cheap base travel, costly lift travel, and the shoulder and
+            # elbow weighed above the wrist. See "Tune whole-body goals" in
+            # docs/guides/manipulation.md.
+            {
+                "whole_body_weight_base_xy": 0.5,
+                "whole_body_weight_lift": 2.0,
+                "whole_body_weight_arm_joints": [0.1, 0.1, 0.1, 0.1, 0.0, 0.0, 0.0],
+            },
         ],
     )
     return [commander_node]

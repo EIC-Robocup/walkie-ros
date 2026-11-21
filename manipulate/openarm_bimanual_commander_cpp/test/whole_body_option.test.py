@@ -116,10 +116,12 @@ class TestWholeBodyOption(unittest.TestCase):
                 self.assertIn(name, result.reason)
 
     def test_far_goal_with_weights_and_a_rest_state(self):
+        # Each value with the one commander.launch.py starts the commander with.
         settings = {
-            'whole_body_weight_lift': (2.0, 0.0),
+            'whole_body_weight_base_xy': (1.0, 0.5),
+            'whole_body_weight_lift': (3.0, 2.0),
             'whole_body_weight_base_yaw': (0.2, 0.0),
-            'whole_body_weight_arm_joints': ([0.1] * 7, [0.0] * 7),
+            'whole_body_weight_arm_joints': ([0.1] * 7, [0.1] * 4 + [0.0] * 3),
             'whole_body_weight_rest': (0.2, 0.3),
             'whole_body_rest_state': ('standby', 'rest_pose'),
             'whole_body_candidates': (4, 8),
@@ -138,7 +140,7 @@ class TestWholeBodyOption(unittest.TestCase):
         self.assertIn('base travel', result.status)
         self.assertEqual(len(self.client.base_goals()), 1)
         # The commander logs the chosen candidate's motion and its cost. The cost has to be
-        # the motion weighted with the values set above (base_xy keeps its weight of 1).
+        # the motion weighted with the values set above.
         deadline = time.monotonic() + 10.0
         while not lines and time.monotonic() < deadline:
             time.sleep(0.1)
@@ -148,7 +150,7 @@ class TestWholeBodyOption(unittest.TestCase):
             r"'standby'\)", lines[0])
         self.assertIsNotNone(match, lines[0])
         cost, base_xy, base_yaw, lift, arm, rest = (float(v) for v in match.groups())
-        self.assertAlmostEqual(cost, base_xy + 0.2 * base_yaw + 2.0 * lift + 0.1 * arm + 0.2 * rest, delta=0.005)
+        self.assertAlmostEqual(cost, base_xy + 0.2 * base_yaw + 3.0 * lift + 0.1 * arm + 0.2 * rest, delta=0.005)
 
     def test_no_goal_spins_the_base_near_the_heading_seam(self):
         for heading in (-3.0, -1.5, 1.5, 3.0):
