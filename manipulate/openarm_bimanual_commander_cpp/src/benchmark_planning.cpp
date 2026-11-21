@@ -468,6 +468,15 @@ struct PlanOutcome
   double base_turn{0.0};   // sum of the heading steps, rad
   double joint_path{0.0};  // sum of the joint-space steps of the group's non-planar joints, rad and m
   double duration_s{0.0};  // after time parameterization at full speed
+  // How far the path wanders from the direct motion between its first and last waypoint.
+  double base_offline{0.0};     // largest distance of the base from the segment between its start and end, m
+  double joint_straight{0.0};   // joint-space distance from the first to the last waypoint, same joints as joint_path
+  double joint_overshoot{0.0};  // sum over those joints of the farthest each goes past its start and end values
+  double max_overshoot{0.0};    // the largest of those
+  std::string max_overshoot_joint;
+  std::string hand;             // the group's last link
+  double hand_path{0.0};        // path length of the hand in the model frame, m
+  double hand_straight{0.0};    // distance between the hand's first and last positions, m
 };
 
 // The OMPL planner of every plan, set once from --planner-id before the first plan.
@@ -505,13 +514,53 @@ PlanOutcome plan(
   out.code = res.error_code.val;
   out.ok = ok && res.error_code.val == moveit_msgs::msg::MoveItErrorCodes::SUCCESS;
   out.planning_time_ms = res.planning_time * 1000.0;
-  if (res.trajectory) {
+  if (res.trajectory && !res.trajectory->empty()) {
     out.waypoints = res.trajectory->getWayPointCount();
     out.duration_s = res.trajectory->getDuration();
+    const auto * jmg = start.getRobotModel()->getJointModelGroup(group);
     std::vector<std::string> joints;
-    for (const auto & name : start.getRobotModel()->getJointModelGroup(group)->getVariableNames()) {
+    for (const auto & name : jmg->getVariableNames()) {
       if (name.rfind("virtual_joint", 0) != 0) joints.push_back(name);
     }
+    out.hand = jmg->getLinkModelNames().back();
+    const auto & first = res.trajectory->getFirstWayPoint();
+    const auto & last = res.trajectory->getLastWayPoint();
+    const auto xy = [](const moveit::core::RobotState & s) {
+      return Eigen::Vector2d(s.getVariablePosition("virtual_joint/x"), s.getVariablePosition("virtual_joint/y"));
+    };
+    const Eigen::Vector2d b0 = xy(first);
+    const Eigen::Vector2d along = xy(last) - b0;
+    std::vector<double> overshoot(joints.size(), 0.0);
+    Eigen::Vector3d hand_start = Eigen::Vector3d::Zero();
+    Eigen::Vector3d hand_prev = Eigen::Vector3d::Zero();
+    for (size_t i = 0; i < out.waypoints; ++i) {
+      moveit::core::RobotState s(res.trajectory->getWayPoint(i));
+      s.update();
+      const Eigen::Vector3d h = s.getGlobalLinkTransform(out.hand).translation();
+      if (i == 0) hand_start = h;
+      else out.hand_path += (h - hand_prev).norm();
+      hand_prev = h;
+      const Eigen::Vector2d p = xy(s) - b0;
+      const double t = along.squaredNorm() < 1e-12 ? 0.0 : std::clamp(p.dot(along) / along.squaredNorm(), 0.0, 1.0);
+      out.base_offline = std::max(out.base_offline, (p - t * along).norm());
+      for (size_t k = 0; k < joints.size(); ++k) {
+        const double a = first.getVariablePosition(joints[k]);
+        const double b = last.getVariablePosition(joints[k]);
+        const double v = s.getVariablePosition(joints[k]);
+        overshoot[k] = std::max({overshoot[k], std::min(a, b) - v, v - std::max(a, b)});
+      }
+    }
+    out.hand_straight = (hand_prev - hand_start).norm();
+    double straight = 0.0;
+    for (size_t k = 0; k < joints.size(); ++k) {
+      straight += std::pow(last.getVariablePosition(joints[k]) - first.getVariablePosition(joints[k]), 2);
+      out.joint_overshoot += overshoot[k];
+      if (overshoot[k] > out.max_overshoot) {
+        out.max_overshoot = overshoot[k];
+        out.max_overshoot_joint = joints[k];
+      }
+    }
+    out.joint_straight = std::sqrt(straight);
     for (size_t i = 1; i < out.waypoints; ++i) {
       const auto & a = res.trajectory->getWayPoint(i - 1);
       const auto & b = res.trajectory->getWayPoint(i);
@@ -598,7 +647,7 @@ struct WholeBodyOutcome
   std::string result;  // arm_only, base_moved, no_base_pose, plan_failed
   double total_ms{0.0}, ik_ms{0.0}, plan_ms{0.0};
   int ik_calls{0}, samples_tried{0}, samples_with_ik{0}, samples_on_limit{0}, samples_clear{0}, plans_tried{0};
-  double base_travel{0.0};
+  PlanOutcome path;  // the plan that succeeded
   // The goal that was planned to, for arm_only and base_moved.
   whole_body_goal::Motion motion;
   double cost{0.0};
@@ -660,6 +709,7 @@ WholeBodyOutcome wholeBodyGoal(
     ++out.plans_tried;
     if (outcome.ok) {
       out.result = "arm_only";
+      out.path = outcome;
       out.motion = whole_body_goal::measure(base, base, current_joints, groupJoints(solution, arm), preset.rest);
       out.cost = whole_body_goal::cost(preset.weights, out.motion);
       out.total_ms = msSince(t0);
@@ -729,7 +779,7 @@ WholeBodyOutcome wholeBodyGoal(
     }
     if (outcome.ok) {
       out.result = "base_moved";
-      out.base_travel = outcome.base_travel;
+      out.path = outcome;
       out.motion = candidate->motion;
       out.cost = candidate->cost;
       out.total_ms = msSince(t0);
@@ -1289,6 +1339,7 @@ int run(int argc, char ** argv)
       for (const int attempts : attempt_counts) {
         std::vector<double> wall, path, duration;
         int ok = 0, total = 0;
+        std::ostringstream plans;
         const int repeats = attempts > 4 ? 1 : 3;
         for (size_t g = 0; g < goals; ++g) {
           const auto & pair = *plannable[g * plannable.size() / goals];
@@ -1296,6 +1347,13 @@ int run(int argc, char ** argv)
             const auto out = plan(
                 *pipeline, scene, pair.first, pair.second, arm_group, planning_time, attempts,
                 Eigen::Vector2d(-5.0, -5.0), Eigen::Vector2d(5.0, 5.0));
+            plans << (total ? "," : "") << "{\"goal\":" << g << ",\"ok\":" << (out.ok ? "true" : "false")
+                  << ",\"code\":" << out.code << ",\"wall_ms\":" << out.wall_ms
+                  << ",\"joint_path\":" << out.joint_path << ",\"joint_straight\":" << out.joint_straight
+                  << ",\"joint_overshoot\":" << out.joint_overshoot << ",\"max_overshoot\":" << out.max_overshoot
+                  << ",\"max_overshoot_joint\":\"" << out.max_overshoot_joint << "\",\"hand\":\"" << out.hand
+                  << "\",\"hand_path\":" << out.hand_path << ",\"hand_straight\":" << out.hand_straight
+                  << ",\"duration_s\":" << out.duration_s << "}";
             ++total;
             if (out.ok) {
               ++ok;
@@ -1313,7 +1371,7 @@ int run(int argc, char ** argv)
             attempts, ok, total, s.mean, s.max, p.mean, p.max, d.mean);
         json << (first_a ? "" : ",") << "{\"attempts\":" << attempts << ",\"ok\":" << ok << ",\"total\":" << total
              << ",\"wall_ms\":" << statsJson(s) << ",\"joint_path\":" << statsJson(p)
-             << ",\"duration_s\":" << statsJson(d) << "}";
+             << ",\"duration_s\":" << statsJson(d) << ",\"plans\":[" << plans.str() << "]}";
         first_a = false;
       }
       json << "]";
@@ -1494,6 +1552,7 @@ int run(int argc, char ** argv)
           ik_ms.push_back(out.ik_ms);
           plan_ms.push_back(out.plan_ms);
           const auto & m = out.motion;
+          const auto & p = out.path;
           const bool reached = out.result == "arm_only" || out.result == "base_moved";
           if (reached) {
             base_xy.push_back(m.base_xy);
@@ -1507,7 +1566,14 @@ int run(int argc, char ** argv)
                << ",\"plan_ms\":" << out.plan_ms << ",\"ik_calls\":" << out.ik_calls
                << ",\"samples_tried\":" << out.samples_tried << ",\"samples_with_ik\":" << out.samples_with_ik
                << ",\"samples_on_limit\":" << out.samples_on_limit << ",\"samples_clear\":" << out.samples_clear
-               << ",\"plans_tried\":" << out.plans_tried << ",\"base_travel\":" << out.base_travel
+               << ",\"plans_tried\":" << out.plans_tried
+               << ",\"base_travel\":" << p.base_travel
+               << ",\"joint_path\":" << p.joint_path << ",\"duration_s\":" << p.duration_s
+               << ",\"base_turn\":" << p.base_turn << ",\"base_offline\":" << p.base_offline
+               << ",\"joint_straight\":" << p.joint_straight << ",\"joint_overshoot\":" << p.joint_overshoot
+               << ",\"max_overshoot\":" << p.max_overshoot << ",\"max_overshoot_joint\":" << quote(p.max_overshoot_joint)
+               << ",\"hand\":" << quote(p.hand) << ",\"hand_path\":" << p.hand_path
+               << ",\"hand_straight\":" << p.hand_straight << ",\"waypoints\":" << p.waypoints
                << ",\"cost\":" << out.cost << ",\"base_xy\":" << m.base_xy << ",\"base_yaw\":" << m.base_yaw
                << ",\"lift\":" << m.lift << ",\"arm\":" << m.armTotal() << ",\"rest\":" << m.restTotal()
                << ",\"rejections\":" << mapJson(out.rejections) << "}";
@@ -1520,6 +1586,11 @@ int run(int argc, char ** argv)
             std::printf(
                 " | base %.2f m %.2f rad, lift %.3f m, arm %.2f rad, rest %.2f rad, cost %.2f", m.base_xy, m.base_yaw,
                 m.lift, m.armTotal(), m.restTotal(), out.cost);
+            std::printf(
+                "\n    path: base %.2f m (off line %.2f), turn %.2f rad, joints %.2f for %.2f straight, overshoot "
+                "%.2f (max %.2f %s), hand %.2f m for %.2f straight",
+                p.base_travel, p.base_offline, p.base_turn, p.joint_path, p.joint_straight, p.joint_overshoot,
+                p.max_overshoot, p.max_overshoot_joint.c_str(), p.hand_path, p.hand_straight);
           }
           std::printf("\n");
         }
