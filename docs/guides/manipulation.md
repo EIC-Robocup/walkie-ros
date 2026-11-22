@@ -1207,9 +1207,9 @@ way, and stops every controller it was using.
 - a `stop` arrives on `/trajectory_execution_event`,
 - the commander's heartbeat stops,
 - the collision monitor reports a stop,
-- the base is more than `stall_error` (0.05 m) or `stall_yaw_error` (0.1 rad) behind
-  the plan and covered less than a tenth of that in the last `stall_time` (0.5 s): the
-  reason says `not moving under its commands`,
+- the steered pose is more than `stall_error` (0.05 m) or `stall_yaw_error` (0.1 rad)
+  behind the plan and the base covered less than a tenth of that in the last
+  `stall_time` (0.5 s): the reason says `not moving under its commands`,
 - the base is more than `abort_position_error` (0.25 m) or `abort_yaw_error` (0.35 rad)
   behind the plan,
 - the transform is older than `max_transform_age` (0.5 s), or
@@ -1314,7 +1314,31 @@ and `max_acceleration_scaling_factor`. The base limits are `virtual_joint/*` in
     motion in `multi_dof_trajectory`, as `map`-frame poses. The stock
     `joint_trajectory_controller` ignores that field, so `whole_body_base_follower` is
     its own server on `/base_controller/follow_joint_trajectory`. The omni controller
-    runs open loop, so the follower closes the loop on `map` to `base_footprint`.
+    runs open loop, so the follower closes the loop on `map` to `odom` to
+    `base_footprint`.
+
+    Only localization's `map` to `odom` says where the base really went, since `odom` to
+    `base_footprint` integrates the commands. AMCL moves `map` to `odom` a few
+    centimetres at a time, once per scan, and each move fed straight into the feedback
+    would be a step in the command. So the follower steers a pose that odometry carries
+    from tick to tick and that takes up each correction at no more than
+    `max_correction_speed` and `max_correction_yaw_rate`. Errors to the plan inside
+    `position_deadband` and `yaw_deadband` get no feedback, so localization noise at the
+    end of a motion commands nothing. The commands then pass a ramp (Ruckig) that bounds
+    their acceleration and jerk, which also rounds off the plan's own acceleration
+    steps. Stops skip the ramp. The tracking abort compares the localized pose with the
+    plan at the time of the transform's stamp. The stall check judges lag on the steered
+    pose, because that is what the commands correct: a correction still being taken up
+    asks for little motion, and a base that carries out those commands is not stalled.
+    Success and the settle timeout compare the localized pose with the plan's last pose,
+    and success also needs a transform stamped after the plan's end, so the follower
+    reports a goal done only after a transform shows the base there.
+
+    The stall check catches commands that never reach the wheels, since odometry
+    integrates only the commands the controller gets. A base that is blocked or slips
+    while its controller still takes commands looks moving to odometry, and only
+    localization shows the lag. The tracking abort catches that case, after about 2 s at
+    0.12 m/s.
 
     It publishes to `/cmd_vel_smoothed`, the input of Nav2's collision monitor, so
     whole-body base motion passes the same stop and slowdown polygons as Nav2. Its
@@ -1335,16 +1359,21 @@ and `max_acceleration_scaling_factor`. The base limits are `virtual_joint/*` in
 
     | Parameter | Default | Meaning |
     | --- | --- | --- |
-    | `position_gain`, `yaw_gain` | `1.5` | Proportional gains on the error to the plan |
+    | `position_gain`, `yaw_gain` | `1.5` | Proportional gains on the steered pose's error to the plan, in 1/s. The plan's velocities carry the motion, so these only remove lag. At 1.5 a base slowed to half of each command still settles within `goal_settle_time`. |
     | `max_linear_speed`, `max_angular_speed` | `0.25`, `0.6` | Command limits |
+    | `max_linear_acceleration`, `max_linear_jerk` | `0.3`, `1.0` | Ramp limits on the linear command, per axis of `map`, in m/s² and m/s³. Above the plan's own 0.2 m/s² per axis, so the ramp leaves the feedback room to correct. Both axes reach their target together, so the command keeps its direction. |
+    | `max_angular_acceleration`, `max_angular_jerk` | `0.6`, `2.0` | Ramp limits on the yaw command, in rad/s² and rad/s³. Above the plan's own 0.4 rad/s². |
+    | `max_correction_speed`, `max_correction_yaw_rate` | `0.05`, `0.1` | How fast the steered pose takes up a move of `map` to `odom`, in m/s and rad/s |
+    | `position_deadband`, `yaw_deadband` | `0.005`, `0.01` | Errors to the plan that get no feedback, in m and rad. Well inside the goal tolerances. |
+    | `map_frame`, `odom_frame`, `base_frame` | `map`, `odom`, `base_footprint` | The transform chain the follower closes the loop on |
     | `start_position_tolerance`, `start_yaw_tolerance` | `0.05`, `0.1` | Largest difference to the plan's start. A larger one rejects the goal. |
     | `goal_position_tolerance`, `goal_yaw_tolerance` | `0.02`, `0.03` | Tolerance at the end of the plan |
     | `cmd_topic` | `/cmd_vel_smoothed` | Output |
     | `monitor_state_topic` | `/collision_monitor_state` | Collision monitor state. `nav_mujoco_omnibot.launch.py` and `whole_body_real.launch.py` set the monitor's `state_topic` to it. The monitor that `localization_Nav2_real.launch.py` starts publishes no state. |
     | `commander_topic` | `/whole_body/commander_alive` | Commander heartbeat, `std_msgs/Bool` at 5 Hz of wall time, plus one beat as a whole-body goal starts executing. `data` is true while a whole-body goal executes, including one the arm reaches alone. Arm-group goals leave it false. |
     | `commander_timeout` | `2.0` | Wall seconds without a heartbeat before the follower stops. At 0.12 m/s the base can travel about 24 cm in that time. |
-    | `stall_time` | `0.5` | Window of the stall check, in seconds between `map` to `base_footprint` stamps. A transform that stops updating is reported as stale, not as a stalled base. |
-    | `stall_error`, `stall_yaw_error` | `0.05`, `0.1` | Lag behind the plan above which a base that covered less than a tenth of it in one window is not moving |
+    | `stall_time` | `0.5` | Window of the stall check, in seconds between `odom` to `base_footprint` stamps. A transform that stops updating is reported as stale, not as a stalled base. |
+    | `stall_error`, `stall_yaw_error` | `0.05`, `0.1` | Lag of the steered pose behind the plan above which a base that covered less than a tenth of it in one window is not moving |
 
 ??? info "The heading seam"
     OMPL returns the planar joint's heading normalized to [-π, π]. Time parameterization

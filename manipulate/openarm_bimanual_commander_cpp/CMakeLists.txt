@@ -74,6 +74,9 @@ ament_target_dependencies(whole_body_base_follower
   tf2_ros
   tf2_geometry_msgs
 )
+# Bounds the acceleration and jerk of the base commands. MoveIt depends on it already.
+find_package(ruckig REQUIRED)
+target_link_libraries(whole_body_base_follower ruckig::ruckig)
 
 # move_group loads this under base_mode:=whole_body, ahead of time parameterization.
 add_library(unwrap_planar_heading SHARED src/unwrap_planar_heading.cpp)

@@ -32,6 +32,8 @@
   <depend>octomap</depend>
   <!-- informed_trees_planner.cpp builds on its OMPLInterface -->
   <depend>moveit_planners_ompl</depend>
+  <!-- whole_body_base_follower.cpp ramps its commands with it -->
+  <depend>ruckig</depend>
 
   <!-- whole_body_marker.py -->
   <exec_depend>interactive_markers</exec_depend>
