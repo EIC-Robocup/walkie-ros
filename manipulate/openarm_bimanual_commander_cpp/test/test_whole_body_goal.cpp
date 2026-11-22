@@ -323,14 +323,20 @@ TEST(WholeBodyGoal, AViewLimitPutsPosesInViewFirstAndKeepsTheOthers)
             // Four tiers of 40, in order: two in view, then the two of a goal without a limit.
             const int tier = samples[i].tier;
             EXPECT_EQ(tier, samples[i / 40 * 40].tier);
-            if (i >= 40 && i % 40 == 0) EXPECT_GT(tier, samples[i - 1].tier);
+            if (i >= 40 && i % 40 == 0) {
+                EXPECT_GT(tier, samples[i - 1].tier);
+            }
             const bool view_tier = i < 80;
             const double angle = whole_body_goal::viewAngle(samples[i].pose, kCamera, target);
             // A fallback pose in view by chance is in view too, so it is solved with the others in view.
             EXPECT_EQ(samples[i].in_view, angle <= view.max_angle);
-            if (view_tier) EXPECT_LE(angle, view.max_angle);
-            else if (angle > view.max_angle) ++outside_in_fallback;
-            else ++inside_in_fallback;
+            if (view_tier) {
+                EXPECT_LE(angle, view.max_angle);
+            } else if (angle > view.max_angle) {
+                ++outside_in_fallback;
+            } else {
+                ++inside_in_fallback;
+            }
             if (i > 0 && tier == samples[i - 1].tier) {
                 EXPECT_LE(
                     whole_body_goal::baseCost(w, kOrigin, samples[i - 1].pose, target),
