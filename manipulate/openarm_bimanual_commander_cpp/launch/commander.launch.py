@@ -46,14 +46,17 @@ def _make_commander(context: LaunchContext, base_mode_lc):
             {"use_sim_time": ParameterValue(LaunchConfiguration("use_sim_time"), value_type=bool)},
             # Whole-body goals: cheap base travel, costly lift travel, the shoulder and
             # elbow weighed above the wrist in both their motion and their distance from
-            # whole_body_rest_state, and the robot turned toward the target. See "Tune
-            # whole-body goals" in docs/guides/manipulation.md.
+            # whole_body_rest_state, and the robot turned toward the target. Base poses
+            # that keep the target within about 35 degrees of the head camera's axis come
+            # first, so the camera still sees it after the reach. See "Tune whole-body
+            # goals" in docs/guides/manipulation.md.
             {
                 "whole_body_weight_base_xy": 0.2,
                 "whole_body_weight_lift": 2.0,
                 "whole_body_weight_facing": 0.5,
                 "whole_body_weight_arm_joints": [0.5, 0.5, 0.3, 0.15, 0.15, 0.1, 0.1],
                 "whole_body_weight_rest": [0.7, 0.7, 0.5, 0.3, 0.1, 0.1, 0.1],
+                "whole_body_max_view_angle": 0.61,
             },
             # Plans keep 3 cm from sensed voxels with every arm link, not only the
             # fingers. See "Collision padding" in docs/guides/manipulation.md.

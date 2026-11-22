@@ -623,15 +623,20 @@ moveit_msgs::msg::Constraints poseGoal(
 }
 
 // Goal settings of one whole-body pass, the commander's whole_body_weight_*,
-// whole_body_rest_state and whole_body_candidates parameters.
+// whole_body_rest_state, whole_body_candidates and whole_body_max_view_angle parameters.
 struct WbPreset
 {
   std::string name;
   whole_body_goal::Weights weights;
   std::string rest_state{whole_body_goal::kDefaultRestState};
   std::size_t candidates{whole_body_goal::kDefaultCandidates};
+  double max_view_angle{M_PI};  // pi when off
   whole_body_goal::Joints rest;  // the arm joints of rest_state, without the lift
 };
+
+// The whole_body_max_view_angle of commander.launch.py. A pass's summary counts the
+// reached goals past it, whatever the preset's own limit, so passes compare.
+constexpr double kReportedViewAngle = 0.61;
 
 whole_body_goal::Joints groupJoints(const moveit::core::RobotState & state, const moveit::core::JointModelGroup * jmg)
 {
@@ -665,6 +670,7 @@ struct WholeBodyOutcome
   // The goal that was planned to, for arm_only and base_moved.
   whole_body_goal::Motion motion;
   double cost{0.0};
+  double camera{0.0};  // the target's angle off the head camera's axis at the goal
   std::map<std::string, int> rejections;  // failure reason or contact pair -> count
 };
 
@@ -687,6 +693,16 @@ WholeBodyOutcome wholeBodyGoal(
       current.getVariablePosition("virtual_joint/x"), current.getVariablePosition("virtual_joint/y"),
       current.getVariablePosition("virtual_joint/theta")};
   const auto current_joints = groupJoints(current, arm);
+  const whole_body_goal::Position target = {goal.translation().x(), goal.translation().y()};
+  // parsePresets checked that the model has the camera's link when a preset limits the
+  // view. Without the link, the angle is measured from the base centre.
+  whole_body_goal::Position camera = {0.0, 0.0};
+  if (model->hasLinkModel(whole_body_goal::kDefaultViewFrame)) {
+    const Eigen::Vector3d c = (current.getGlobalLinkTransform("base_footprint").inverse() *
+                               current.getGlobalLinkTransform(whole_body_goal::kDefaultViewFrame))
+                                  .translation();
+    camera = {c.x(), c.y()};
+  }
 
   // Without `deferred`, a solution has to pass goalClear() too. With it, the first IK
   // solution ends the search even if it fails goalClear(), and *deferred holds that call,
@@ -740,6 +756,7 @@ WholeBodyOutcome wholeBodyGoal(
           base, base, {goal.translation().x(), goal.translation().y()}, current_joints, groupJoints(solution, arm),
           preset.rest);
       out.cost = whole_body_goal::cost(preset.weights, out.motion);
+      out.camera = whole_body_goal::viewAngle(base, camera, target);
       out.total_ms = msSince(t0);
       return out;
     }
@@ -749,9 +766,11 @@ WholeBodyOutcome wholeBodyGoal(
   const Eigen::Isometry3d shoulder_in_base = current.getGlobalLinkTransform("base_footprint").inverse() *
                                              current.getGlobalLinkTransform(shoulder);
   const Eigen::Vector3d hand_z = goal.linear().col(2);
+  std::optional<whole_body_goal::ViewLimit> view;
+  if (preset.max_view_angle < M_PI) view = whole_body_goal::ViewLimit{camera, preset.max_view_angle};
   const auto samples = whole_body_goal::sampleBasePoses(
       goal.translation().x(), goal.translation().y(), hand_z.x(), hand_z.y(), base,
-      shoulder_in_base.translation().x(), shoulder_in_base.translation().y(), preset.weights, sampler_rng);
+      shoulder_in_base.translation().x(), shoulder_in_base.translation().y(), preset.weights, sampler_rng, view);
   // WholeBodyOption::planWithSampledBase seeds every sample with the rest seed.
   const auto usable = [&](const BasePose & sample, whole_body_goal::Joints & joints) {
     ++out.samples_tried;
@@ -773,15 +792,14 @@ WholeBodyOutcome wholeBodyGoal(
     joints = groupJoints(solution, arm);
     return true;
   };
+  // As WholeBodyOption::planWithSampledBase: 5 plans for the poses in view, and 5 for the others.
   const int max_plan_attempts = 5;
-  int planned = 0;
-  whole_body_goal::CandidateSearch search(
+  whole_body_goal::ViewFirstSearch search(
       samples, preset.weights, base, {goal.translation().x(), goal.translation().y()}, current_joints, preset.rest,
-      preset.candidates);
-  while (planned < max_plan_attempts) {
+      preset.candidates, max_plan_attempts);
+  while (true) {
     const auto candidate = search.next(usable);
     if (!candidate) break;
-    ++planned;
     const BasePose & sample = candidate->base;
     moveit::core::RobotState solution(current);
     setBase(solution, sample);
@@ -820,6 +838,7 @@ WholeBodyOutcome wholeBodyGoal(
       out.path = outcome;
       out.motion = candidate->motion;
       out.cost = candidate->cost;
+      out.camera = whole_body_goal::viewAngle(sample, camera, target);
       out.total_ms = msSince(t0);
       return out;
     }
@@ -906,8 +925,9 @@ bool parseJointWeights(const std::string & value, std::array<double, whole_body_
 
 // --wb-presets: presets separated by ';', each a name and then key=value words. The keys
 // are base_xy, base_yaw, lift, facing, arm and rest (one weight for all seven arm joints,
-// or seven separated by '/'), rest_state and candidates. Keys left out keep the defaults
-// of whole_body_goal::Weights, which are not those of commander.launch.py.
+// or seven separated by '/'), rest_state, candidates and view (whole_body_max_view_angle
+// in radians). Keys left out keep the defaults of whole_body_goal::Weights and of the
+// commander's parameters, which are not those of commander.launch.py.
 bool parsePresets(
     const std::string & text, const moveit::core::JointModelGroup * arm, std::vector<WbPreset> & presets,
     std::string & error)
@@ -934,6 +954,16 @@ bool parsePresets(
             return false;
           }
           preset.candidates = static_cast<std::size_t>(count);
+        } else if (key == "view") {
+          preset.max_view_angle = std::stod(value);
+          if (!(preset.max_view_angle > 0.0)) {
+            error = "preset " + preset.name + ": view must be above 0";
+            return false;
+          }
+          if (preset.max_view_angle < M_PI && !arm->getParentModel().hasLinkModel(whole_body_goal::kDefaultViewFrame)) {
+            error = "preset " + preset.name + ": the model has no " + whole_body_goal::kDefaultViewFrame;
+            return false;
+          }
         } else if (key == "arm" || key == "rest") {
           if (!parseJointWeights(value, key == "arm" ? preset.weights.arm : preset.weights.rest)) {
             error = "preset " + preset.name + ": " + key + " takes 1 or 7 weights";
@@ -1586,7 +1616,8 @@ int run(int argc, char ** argv)
       for (const auto & other : other_arms) for (const int reseeds : reseed_passes) for (const auto & preset : wb_presets) {
         const auto current = homeState(model, {0.55, 0.0, 0.0}, other);
         std::map<std::string, int> results;
-        std::vector<double> total_ms, ik_ms, plan_ms, base_xy, facing, lift, arm_moved, rest;
+        std::vector<double> total_ms, ik_ms, plan_ms, base_xy, facing, camera, lift, arm_moved, rest;
+        int out_of_view = 0;
         std::printf(
             "whole_body right arm %s, reseeds %d, preset %s\n", other.c_str(), reseeds, preset.name.c_str());
         for (std::size_t index = 0; index < wb_targets.size(); ++index) {
@@ -1608,6 +1639,8 @@ int run(int argc, char ** argv)
           if (reached) {
             base_xy.push_back(m.base_xy);
             facing.push_back(m.facing);
+            camera.push_back(out.camera);
+            if (out.camera > kReportedViewAngle) ++out_of_view;
             lift.push_back(m.lift);
             arm_moved.push_back(m.armTotal());
             rest.push_back(m.restTotal());
@@ -1627,7 +1660,7 @@ int run(int argc, char ** argv)
                << ",\"hand\":" << quote(p.hand) << ",\"hand_path\":" << p.hand_path
                << ",\"hand_straight\":" << p.hand_straight << ",\"waypoints\":" << p.waypoints
                << ",\"cost\":" << out.cost << ",\"base_xy\":" << m.base_xy << ",\"base_yaw\":" << m.base_yaw
-               << ",\"facing\":" << m.facing << ",\"lift\":" << m.lift << ",\"arm\":" << m.armTotal() << ",\"rest\":" << m.restTotal()
+               << ",\"facing\":" << m.facing << ",\"camera\":" << out.camera << ",\"lift\":" << m.lift << ",\"arm\":" << m.armTotal() << ",\"rest\":" << m.restTotal()
                << ",\"rejections\":" << mapJson(out.rejections) << "}";
           first_wb = false;
           std::printf(
@@ -1636,8 +1669,9 @@ int run(int argc, char ** argv)
               out.samples_tried, out.samples_with_ik, out.samples_clear);
           if (reached) {
             std::printf(
-                " | base %.2f m %.2f rad, facing %.2f rad, lift %.3f m, arm %.2f rad, rest %.2f rad, cost %.2f",
-                m.base_xy, m.base_yaw, m.facing, m.lift, m.armTotal(), m.restTotal(), out.cost);
+                " | base %.2f m %.2f rad, facing %.2f rad, camera %.2f rad, lift %.3f m, arm %.2f rad, rest %.2f "
+                "rad, cost %.2f",
+                m.base_xy, m.base_yaw, m.facing, out.camera, m.lift, m.armTotal(), m.restTotal(), out.cost);
             std::printf(
                 "\n    path: base %.2f m (off line %.2f), turn %.2f rad, joints %.2f for %.2f straight, overshoot "
                 "%.2f (max %.2f %s), hand %.2f m for %.2f straight",
@@ -1653,9 +1687,10 @@ int run(int argc, char ** argv)
           return v.empty() ? 0.0 : std::accumulate(v.begin(), v.end(), 0.0) / static_cast<double>(v.size());
         };
         std::printf(
-            "  summary:%s | %.0f ms median, %.0f max | mean of reached goals: base %.2f m, facing %.2f rad, lift "
-            "%.3f m, arm %.2f rad, rest %.2f rad\n",
-            tally.c_str(), t.median, t.max, mean(base_xy), mean(facing), mean(lift), mean(arm_moved), mean(rest));
+            "  summary:%s | %.0f ms median, %.0f max | mean of reached goals: base %.2f m, facing %.2f rad, "
+            "camera %.2f rad (%d past %.2f), lift %.3f m, arm %.2f rad, rest %.2f rad\n",
+            tally.c_str(), t.median, t.max, mean(base_xy), mean(facing), mean(camera), out_of_view,
+            kReportedViewAngle, mean(lift), mean(arm_moved), mean(rest));
       }
       json << "]";
     }

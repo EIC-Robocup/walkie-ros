@@ -27,8 +27,23 @@ import whole_body_harness as harness  # noqa: E402
 LATCHED = QoSProfile(
     depth=10, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
 
-# The whole_body_weight_rest that commander.launch.py starts the commander with.
+# The whole_body_weight_rest and whole_body_max_view_angle that commander.launch.py
+# starts the commander with.
 LAUNCH_REST_WEIGHTS = [0.7, 0.7, 0.5, 0.3, 0.1, 0.1, 0.1]
+LAUNCH_MAX_VIEW_ANGLE = 0.61
+
+# zed_head_left_camera_frame, the default whole_body_view_frame, in base_footprint.
+HEAD_CAMERA = (0.275, 0.06)
+
+
+def camera_angle(base, target):
+    """The angle between the head camera's axis and the target, for a base pose in map."""
+    x, y, yaw = base
+    camera_x = x + math.cos(yaw) * HEAD_CAMERA[0] - math.sin(yaw) * HEAD_CAMERA[1]
+    camera_y = y + math.sin(yaw) * HEAD_CAMERA[0] + math.cos(yaw) * HEAD_CAMERA[1]
+    bearing = math.atan2(target[1] - camera_y, target[0] - camera_x)
+    return abs(math.remainder(bearing - yaw, 2.0 * math.pi))
+
 
 @pytest.mark.launch_test
 def generate_test_description():
@@ -51,6 +66,25 @@ class TestWholeBodyOption(unittest.TestCase):
 
     def setUp(self):
         self.client.reset_world()
+
+    def record_log(self):
+        """The commander's whole-body log lines from now until the test ends."""
+        lines = []
+        prefixes = ('Whole-body goal on', 'Sampling base poses')
+        logs = self.client.node.create_subscription(
+            Log, '/rosout', lambda m: lines.append(m.msg) if m.msg.startswith(prefixes) else None,
+            QoSProfile(depth=100, reliability=ReliabilityPolicy.RELIABLE))
+        self.addCleanup(self.client.node.destroy_subscription, logs)
+        return lines
+
+    def chosen_candidate(self, lines):
+        """The one line of `lines` that logs the chosen candidate, waiting up to 10 s for it."""
+        deadline = time.monotonic() + 10.0
+        while not any('candidate' in line for line in lines) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        chosen = [line for line in lines if 'candidate' in line]
+        self.assertEqual(len(chosen), 1, lines)
+        return chosen[0]
 
     def test_arm_groups_never_command_the_base(self):
         for group, controllers in harness.ARM_GROUPS.items():
@@ -141,6 +175,9 @@ class TestWholeBodyOption(unittest.TestCase):
             ('whole_body_weight_rest', [0.3] * 6 + [-0.1]),
             ('whole_body_rest_state', 'no_such_state'),
             ('whole_body_candidates', 0),
+            ('whole_body_max_view_angle', 0.0),
+            ('whole_body_max_view_angle', -0.5),
+            ('whole_body_view_frame', ''),
         )
         for name, value in cases:
             with self.subTest(name=name, value=value):
@@ -164,37 +201,76 @@ class TestWholeBodyOption(unittest.TestCase):
             'whole_body_weight_facing': (0.4, 0.5),
             'whole_body_weight_arm_joints': ([0.1] * 7, [0.5, 0.5, 0.3, 0.15, 0.15, 0.1, 0.1]),
             'whole_body_weight_rest': (0.2, LAUNCH_REST_WEIGHTS),
-            'whole_body_rest_state': ('standby', 'rest_pose'),
+            # IK starts from the rest state. From 'standby', few base poses had a solution for
+            # this target, and in 4 of 28 runs none did.
+            'whole_body_rest_state': ('home', 'rest_pose'),
             'whole_body_candidates': (4, 8),
         }
         for name, (value, default) in settings.items():
             self.client.set_parameter(name, value)
             self.addCleanup(self.client.set_parameter, name, default)
-        lines = []
-        logs = self.client.node.create_subscription(
-            Log, '/rosout', lambda m: lines.append(m.msg) if m.msg.startswith('Whole-body goal on') else None,
-            QoSProfile(depth=100, reliability=ReliabilityPolicy.RELIABLE))
-        self.addCleanup(self.client.node.destroy_subscription, logs)
+        lines = self.record_log()
         self.client.settle()
         result = self.client.pose('whole_body_left', harness.FAR_TARGET)
         self.assertTrue(result.success, result.status)
         self.assertIn('base travel', result.status)
-        self.assertEqual(len(self.client.base_goals()), 1)
+        goals = self.client.base_goals()
+        self.assertEqual(len(goals), 1)
         # The commander logs the chosen candidate's motion and its cost. The cost has to be
         # the motion weighted with the values set above.
-        deadline = time.monotonic() + 10.0
-        while not lines and time.monotonic() < deadline:
-            time.sleep(0.1)
-        self.assertEqual(len(lines), 1, lines)
+        chosen = self.chosen_candidate(lines)
         match = re.search(
-            r"cost (\S+) \(base (\S+) m (\S+) rad, facing (\S+) rad off the target, lift (\S+) m, arm (\S+) rad, "
-            r"(\S+) rad from rest state 'standby'\)", lines[0])
-        self.assertIsNotNone(match, lines[0])
-        cost, base_xy, base_yaw, facing, lift, arm, rest = (float(v) for v in match.groups())
+            r"cost (\S+) \(base (\S+) m (\S+) rad, facing (\S+) rad off the target, (\S+) rad off the camera's axis, "
+            r"lift (\S+) m, arm (\S+) rad, (\S+) rad from rest state 'home'\)", chosen)
+        self.assertIsNotNone(match, chosen)
+        cost, base_xy, base_yaw, facing, camera, lift, arm, rest = (float(v) for v in match.groups())
         self.assertAlmostEqual(
             cost, base_xy + 0.2 * base_yaw + 0.4 * facing + 3.0 * lift + 0.1 * arm + 0.2 * rest, delta=0.005)
+        # whole_body_max_view_angle of commander.launch.py: the head camera still sees the
+        # target where the base ends, so the commander logs no view warning.
+        self.assertLessEqual(camera, LAUNCH_MAX_VIEW_ANGLE + 0.001)
+        self.assertLessEqual(camera_angle(goals[0]['base_end'], harness.FAR_TARGET), LAUNCH_MAX_VIEW_ANGLE + 0.01)
+        self.assertFalse([line for line in lines if 'past whole_body_max_view_angle' in line], lines)
+
+    def test_goal_that_no_pose_in_view_reaches_still_reaches_with_a_warning(self):
+        # No base pose has the target within 1e-9 rad of the camera's axis, so the goal gets
+        # only the base poses it got without the limit.
+        self.client.set_parameter('whole_body_max_view_angle', 1e-9)
+        self.addCleanup(self.client.set_parameter, 'whole_body_max_view_angle', LAUNCH_MAX_VIEW_ANGLE)
+        lines = self.record_log()
+        self.client.settle()
+        result = self.client.pose('whole_body_left', harness.FAR_TARGET)
+        self.assertTrue(result.success, result.status)
+        goals = self.client.base_goals()
+        self.assertEqual(len(goals), 1)
+        chosen = self.chosen_candidate(lines)
+        match = re.search(r"(\S+) rad off the camera's axis", chosen)
+        self.assertIsNotNone(match, chosen)
+        self.assertAlmostEqual(
+            float(match.group(1)), camera_angle(goals[0]['base_end'], harness.FAR_TARGET), delta=0.01)
+        warnings = [line for line in lines if 'past whole_body_max_view_angle' in line]
+        self.assertEqual(len(warnings), 1, lines)
+        self.assertIn('no base pose in view reached it', warnings[0])
+
+    def test_view_frame_without_a_transform_samples_without_the_limit(self):
+        self.client.set_parameter('whole_body_view_frame', 'no_such_frame')
+        self.addCleanup(self.client.set_parameter, 'whole_body_view_frame', 'zed_head_left_camera_frame')
+        lines = self.record_log()
+        self.client.settle()
+        result = self.client.pose('whole_body_left', harness.FAR_TARGET)
+        self.assertTrue(result.success, result.status)
+        self.assertEqual(len(self.client.base_goals()), 1)
+        chosen = self.chosen_candidate(lines)
+        self.assertNotIn("off the camera's axis", chosen)
+        self.assertTrue(
+            [line for line in lines if line.startswith('Sampling base poses without whole_body_max_view_angle')],
+            lines)
 
     def test_no_goal_spins_the_base_near_the_heading_seam(self):
+        # Keeping the target in view also allows turns toward the arm's side, away from the
+        # seam, so only the poses without the view limit nearly all lie past -pi.
+        self.client.set_parameter('whole_body_max_view_angle', 4.0)
+        self.addCleanup(self.client.set_parameter, 'whole_body_max_view_angle', LAUNCH_MAX_VIEW_ANGLE)
         for heading in (-3.0, -1.5, 1.5, 3.0):
             with self.subTest(heading=heading):
                 self.client.reset_world()

@@ -96,7 +96,8 @@ TEST(WholeBodyGoal, MeasureSplitsTheMotion)
 
 // The base x of the next `count` candidates of a search, as the commander takes them when
 // each plan fails, until the search runs out.
-std::vector<double> handOut(whole_body_goal::CandidateSearch & search, FakeSolver & solve, std::size_t count)
+template <typename Search>
+std::vector<double> handOut(Search & search, FakeSolver & solve, std::size_t count)
 {
     std::vector<double> xs;
     while (xs.size() < count) {
@@ -247,6 +248,39 @@ TEST(WholeBodyGoal, EndsWhenNoSampleIsUsable)
     EXPECT_EQ(solve.called.size(), 2u);
 }
 
+TEST(WholeBodyGoal, PosesOutOfViewGetTheirOwnPlanAttempts)
+{
+    // Samples 0.1 to 0.4 are in view, 0.5 and 0.6 are not, and each group gets two
+    // attempts. After two failed plans in view, the search moves on without solving the
+    // other poses in view.
+    FakeSolver solve{{0.0, 0.0, 0.0, 0.0, 0.0, 0.0}, {}, {}};
+    auto samples = line({0.1, 0.2, 0.3, 0.4, 0.5, 0.6}, {0, 0, 0, 0, 2, 2});
+    for (std::size_t i = 0; i < 4; ++i) samples[i].in_view = true;
+    whole_body_goal::ViewFirstSearch s(samples, kBaseOnly, kOrigin, kTarget, kCurrent, kRest, 8, 2);
+    EXPECT_EQ(handOut(s, solve, 9), (std::vector<double>{0.1, 0.2, 0.5, 0.6}));
+    EXPECT_EQ(solve.called, (std::vector<double>{0.1, 0.2, 0.5, 0.6}));
+}
+
+TEST(WholeBodyGoal, AFallbackPoseInViewGoesBeforeTheOthersOfItsTier)
+{
+    // Sample 0.1 is the only pose of the view tiers, and has no IK solution. Of the fallback
+    // tier, 0.3 is in view by chance, so it comes before the nearer 0.2, which is not.
+    FakeSolver solve{{0.0, 0.0, 0.0, 0.0}, {false, true, true, true}, {}};
+    auto samples = line({0.1, 0.2, 0.3, 0.4}, {0, 2, 2, 2});
+    samples[0].in_view = true;
+    samples[2].in_view = true;
+    whole_body_goal::ViewFirstSearch s(samples, kBaseOnly, kOrigin, kTarget, kCurrent, kRest, 8, 2);
+    EXPECT_EQ(handOut(s, solve, 9), (std::vector<double>{0.3, 0.2, 0.4}));
+    EXPECT_EQ(solve.called, (std::vector<double>{0.1, 0.3, 0.2, 0.4}));
+}
+
+TEST(WholeBodyGoal, WithoutPosesInViewTheAttemptsAreOneGroup)
+{
+    FakeSolver solve{{0.0, 0.0, 0.0}, {}, {}};
+    whole_body_goal::ViewFirstSearch s(line({0.1, 0.2, 0.3}), kBaseOnly, kOrigin, kTarget, kCurrent, kRest, 8, 2);
+    EXPECT_EQ(handOut(s, solve, 9), (std::vector<double>{0.1, 0.2}));
+}
+
 TEST(WholeBodyGoal, SamplesAreSortedByBaseCostWithinEachTier)
 {
     std::mt19937 rng(3);
@@ -265,6 +299,80 @@ TEST(WholeBodyGoal, SamplesAreSortedByBaseCostWithinEachTier)
                 whole_body_goal::baseCost(w, from, samples[i].pose, target));
         }
     }
+}
+
+// The head camera and the shoulders of the robot model, in base_footprint.
+constexpr Position kCamera{0.275, 0.06};
+constexpr double kShoulderX = 0.16;
+constexpr double kLeftShoulderY = 0.092;
+
+TEST(WholeBodyGoal, AViewLimitPutsPosesInViewFirstAndKeepsTheOthers)
+{
+    Weights w = kBaseOnly;
+    w.facing = 0.5;
+    const Position target{1.5, 0.0};
+    for (const double shoulder_y : {kLeftShoulderY, -kLeftShoulderY}) {
+        std::mt19937 rng(3);
+        const whole_body_goal::ViewLimit view{kCamera, 0.61};
+        const auto samples = whole_body_goal::sampleBasePoses(
+            target[0], target[1], 1.0, 0.0, kOrigin, kShoulderX, shoulder_y, w, rng, view);
+        ASSERT_EQ(samples.size(), 160u);
+        int outside_in_fallback = 0;
+        int inside_in_fallback = 0;
+        for (std::size_t i = 0; i < samples.size(); ++i) {
+            // Four tiers of 40, in order: two in view, then the two of a goal without a limit.
+            const int tier = samples[i].tier;
+            EXPECT_EQ(tier, samples[i / 40 * 40].tier);
+            if (i >= 40 && i % 40 == 0) EXPECT_GT(tier, samples[i - 1].tier);
+            const bool view_tier = i < 80;
+            const double angle = whole_body_goal::viewAngle(samples[i].pose, kCamera, target);
+            // A fallback pose in view by chance is in view too, so it is solved with the others in view.
+            EXPECT_EQ(samples[i].in_view, angle <= view.max_angle);
+            if (view_tier) EXPECT_LE(angle, view.max_angle);
+            else if (angle > view.max_angle) ++outside_in_fallback;
+            else ++inside_in_fallback;
+            if (i > 0 && tier == samples[i - 1].tier) {
+                EXPECT_LE(
+                    whole_body_goal::baseCost(w, kOrigin, samples[i - 1].pose, target),
+                    whole_body_goal::baseCost(w, kOrigin, samples[i].pose, target));
+            }
+        }
+        // The fallback tiers are the ones without the limit, which mostly face away.
+        EXPECT_GT(outside_in_fallback, 40);
+        EXPECT_GT(inside_in_fallback, 0);
+    }
+}
+
+TEST(WholeBodyGoal, AViewLimitNoPoseMeetsLeavesOnlyTheFallbackTiers)
+{
+    // A camera 5 m to the left of the base centre looks along a line 5 m from a target
+    // the arm reaches, so no pose has the target within 0.1 rad of its axis.
+    std::mt19937 rng(3);
+    const whole_body_goal::ViewLimit view{{0.0, 5.0}, 0.1};
+    const auto samples = whole_body_goal::sampleBasePoses(
+        1.5, 0.0, 1.0, 0.0, kOrigin, kShoulderX, kLeftShoulderY, kBaseOnly, rng, view);
+    ASSERT_EQ(samples.size(), 80u);
+    for (std::size_t i = 0; i < samples.size(); ++i) {
+        EXPECT_EQ(samples[i].tier, samples[i < 40 ? 0 : 40].tier);
+        EXPECT_FALSE(samples[i].in_view);
+    }
+    EXPECT_LT(samples[0].tier, samples[40].tier);
+}
+
+TEST(WholeBodyGoal, ViewAngleIsMeasuredFromTheCamera)
+{
+    // Straight ahead of the base centre, but 0.1 m to the right of a camera on the left.
+    EXPECT_NEAR(whole_body_goal::viewAngle({0.0, 0.0, 0.0}, {0.0, 0.1}, {1.0, 0.0}), std::atan2(0.1, 1.0), 1e-9);
+    EXPECT_NEAR(whole_body_goal::facingError({0.0, 0.0, 0.0}, {1.0, 0.0}), 0.0, 1e-9);
+    // Turned a quarter left at (1, 1), the camera 0.1 m ahead sits at (1, 1.1), and a
+    // target at (0, 1.1) is a quarter turn to its left.
+    EXPECT_NEAR(whole_body_goal::viewAngle({1.0, 1.0, M_PI / 2}, {0.1, 0.0}, {0.0, 1.1}), M_PI / 2, 1e-9);
+    // Across the seam: heading 3 rad, the target at -3 rad, 2 pi - 6 rad the short way round.
+    EXPECT_NEAR(
+        whole_body_goal::viewAngle({0.0, 0.0, 3.0}, {0.0, 0.0}, {std::cos(-3.0), std::sin(-3.0)}),
+        2.0 * M_PI - 6.0, 1e-9);
+    // Straight behind.
+    EXPECT_NEAR(whole_body_goal::viewAngle({0.0, 0.0, 0.0}, {0.0, 0.0}, {-1.0, 0.0}), M_PI, 1e-9);
 }
 
 TEST(WholeBodyGoal, WeightsDoNotChangeWhichBasePosesAreSampled)

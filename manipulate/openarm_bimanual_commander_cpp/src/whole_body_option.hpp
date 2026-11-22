@@ -46,6 +46,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <functional>
 #include <future>
 #include <iterator>
@@ -131,10 +132,13 @@ public:
         rest_weight.dynamic_typing = true;
         node_->declare_parameter("whole_body_weight_rest", rclcpp::ParameterValue(defaults.rest[0]), rest_weight);
         node_->declare_parameter<int64_t>("whole_body_candidates", static_cast<int64_t>(max_candidates_));
+        node_->declare_parameter<double>("whole_body_max_view_angle", max_view_angle_);
+        node_->declare_parameter<std::string>("whole_body_view_frame", view_frame_);
         const auto goal_parameters = node_->get_parameters(
             {"whole_body_rest_state", "whole_body_weight_base_xy", "whole_body_weight_base_yaw",
              "whole_body_weight_lift", "whole_body_weight_facing", "whole_body_weight_arm_joints",
-             "whole_body_weight_rest", "whole_body_candidates"});
+             "whole_body_weight_rest", "whole_body_candidates", "whole_body_max_view_angle",
+             "whole_body_view_frame"});
         for (const auto & p : goal_parameters) {
             std::string reason;
             if (!validateParameter(p, reason)) throw std::invalid_argument(reason);
@@ -332,6 +336,14 @@ public:
             reason = name + " must be at least 1";
             return false;
         }
+        if (name == "whole_body_max_view_angle" && !(p.as_double() > 0.0)) {
+            reason = name + " must be above 0, and pi or more turns the limit off";
+            return false;
+        }
+        if (name == "whole_body_view_frame" && p.as_string().empty()) {
+            reason = name + " must name a frame";
+            return false;
+        }
         if (name == "whole_body_rest_state") {
             for (const char * group : {"left_arm_lift", "right_arm_lift"}) {
                 if (!model_->hasJointModelGroup(group)) continue;
@@ -365,6 +377,8 @@ public:
             else if (name == "whole_body_weight_facing") weights_.facing = p.as_double();
             else if (name == "whole_body_weight_rest") weights_.rest = *restWeights(p);
             else if (name == "whole_body_candidates") max_candidates_ = static_cast<std::size_t>(p.as_int());
+            else if (name == "whole_body_max_view_angle") max_view_angle_ = p.as_double();
+            else if (name == "whole_body_view_frame") view_frame_ = p.as_string();
             else if (name == "whole_body_weight_arm_joints") {
                 const auto weights = p.as_double_array();
                 std::copy(weights.begin(), weights.end(), weights_.arm.begin());
@@ -529,6 +543,8 @@ private:
         std::string rest_state;
         whole_body_goal::Joints rest;  // IK seed and preferred arm posture, without the lift
         std::size_t max_candidates;
+        double max_view_angle;  // pi when off
+        std::string view_frame;
     };
 
     // The per-joint weights of whole_body_weight_rest, which holds one weight for every arm
@@ -558,6 +574,8 @@ private:
             settings.weights = weights_;
             settings.rest_state = rest_state_;
             settings.max_candidates = max_candidates_;
+            settings.max_view_angle = max_view_angle_;
+            settings.view_frame = view_frame_;
         }
         // The lift stays out: it is the slowest joint, so a goal near its current height
         // arrives soonest, and its weight is on its own motion.
@@ -1131,9 +1149,25 @@ private:
         });
     }
 
+    // The limit of whole_body_max_view_angle at the view frame's position, or nothing when
+    // the limit is off or the frame has no transform.
+    std::optional<whole_body_goal::ViewLimit> viewLimit(const GoalSettings & settings)
+    {
+        if (settings.max_view_angle >= M_PI) return std::nullopt;
+        try {
+            const auto t = tf_buffer_->lookupTransform("base_footprint", settings.view_frame, tf2::TimePointZero);
+            return whole_body_goal::ViewLimit{
+                {t.transform.translation.x, t.transform.translation.y}, settings.max_view_angle};
+        } catch (const tf2::TransformException & ex) {
+            RCLCPP_WARN(
+                node_->get_logger(), "Sampling base poses without whole_body_max_view_angle: %s", ex.what());
+            return std::nullopt;
+        }
+    }
+
     std::vector<whole_body_goal::BaseSample> sampleBasePoses(
         const Entry & entry, const geometry_msgs::msg::Pose & goal, const BasePose & base,
-        const whole_body_goal::Weights & weights)
+        const whole_body_goal::Weights & weights, const std::optional<whole_body_goal::ViewLimit> & view)
     {
         tf2::Quaternion q;
         tf2::fromMsg(goal.orientation, q);
@@ -1148,7 +1182,8 @@ private:
             RCLCPP_WARN(node_->get_logger(), "Sampling around the base centre: %s", ex.what());
         }
         return whole_body_goal::sampleBasePoses(
-            goal.position.x, goal.position.y, hand_z.x(), hand_z.y(), base, shoulder_x, shoulder_y, weights, rng_);
+            goal.position.x, goal.position.y, hand_z.x(), hand_z.y(), base, shoulder_x, shoulder_y, weights, rng_,
+            view);
     }
 
     std::map<std::string, double> currentJoints()
@@ -1162,7 +1197,8 @@ private:
         const BasePose & base, const GoalSettings & settings, const CancelCheck & canceled,
         MoveGroupInterface::Plan & plan, double & travel)
     {
-        const auto samples = sampleBasePoses(entry, goal, base, settings.weights);
+        const auto view = viewLimit(settings);
+        const auto samples = sampleBasePoses(entry, goal, base, settings.weights, view);
         const auto current = currentJoints();
         double planning_time;
         {
@@ -1196,12 +1232,13 @@ private:
             return true;
         };
         // A failed plan or a spinning plan moves on to the next candidate, because one
-        // base pose can sit behind an obstacle while the next one does not.
+        // base pose can sit behind an obstacle while the next one does not. The poses in
+        // view and the others each get max_plan_attempts plans.
         const int max_plan_attempts = 5;
-        whole_body_goal::CandidateSearch search(
+        whole_body_goal::ViewFirstSearch search(
             samples, settings.weights, base, {goal.position.x, goal.position.y}, current, settings.rest,
-            settings.max_candidates);
-        while (planned < max_plan_attempts) {
+            settings.max_candidates, max_plan_attempts);
+        while (true) {
             const auto candidate = search.next(usable);
             if (canceled()) return cancelResult();
             if (!candidate) break;
@@ -1257,12 +1294,29 @@ private:
             }
             travel = basePathLength(plan);
             const auto & m = candidate->motion;
+            std::string view_note;
+            if (view) {
+                const double angle =
+                    whole_body_goal::viewAngle(sample, view->camera, {goal.position.x, goal.position.y});
+                char text[64];
+                std::snprintf(text, sizeof(text), ", %.3f rad off the camera's axis", angle);
+                view_note = text;
+                // The sampler falls back to poses out of view when no pose in view reaches
+                // the goal, so the arm still reaches it, but the camera may not see it.
+                if (angle > view->max_angle) {
+                    RCLCPP_WARN(
+                        node_->get_logger(),
+                        "Whole-body goal on %s ends %.3f rad off %s's axis, past whole_body_max_view_angle %.3f: "
+                        "no base pose in view reached it",
+                        group_name.c_str(), angle, settings.view_frame.c_str(), view->max_angle);
+                }
+            }
             RCLCPP_INFO(
                 node_->get_logger(),
                 "Whole-body goal on %s: candidate %d of %d usable, cost %.3f (base %.3f m %.3f rad, "
-                "facing %.3f rad off the target, lift %.3f m, arm %.3f rad, %.3f rad from rest state '%s')",
-                group_name.c_str(), planned, solved, candidate->cost, m.base_xy, m.base_yaw, m.facing, m.lift,
-                m.armTotal(), m.restTotal(), settings.rest_state.c_str());
+                "facing %.3f rad off the target%s, lift %.3f m, arm %.3f rad, %.3f rad from rest state '%s')",
+                group_name.c_str(), planned, solved, candidate->cost, m.base_xy, m.base_yaw, m.facing,
+                view_note.c_str(), m.lift, m.armTotal(), m.restTotal(), settings.rest_state.c_str());
             return Outcome{true, false, ""};
         }
         if (canceled()) return cancelResult();
@@ -1537,6 +1591,8 @@ private:
     whole_body_goal::Weights weights_;
     std::string rest_state_{whole_body_goal::kDefaultRestState};
     std::size_t max_candidates_{whole_body_goal::kDefaultCandidates};
+    double max_view_angle_{M_PI};
+    std::string view_frame_{whole_body_goal::kDefaultViewFrame};
     std::map<std::string, Nav2Status> nav2_status_;
     // The goals each controller's status topic lists, and which of them existed before
     // the current execution: only a new goal on a controller of the plan is its abort.

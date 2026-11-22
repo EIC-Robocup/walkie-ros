@@ -29,10 +29,12 @@ using Joints = std::map<std::string, double>;
 
 constexpr std::size_t kArmJoints = 7;
 
-// Defaults of the commander's whole_body_rest_state and whole_body_candidates parameters,
-// and of the benchmark's presets. The whole_body_weight_* defaults are those of Weights.
+// Defaults of the commander's whole_body_rest_state, whole_body_candidates and
+// whole_body_view_frame parameters, and of the benchmark's presets. The
+// whole_body_weight_* defaults are those of Weights.
 inline constexpr char kDefaultRestState[] = "rest_pose";
 inline constexpr std::size_t kDefaultCandidates = 8;
+inline constexpr char kDefaultViewFrame[] = "zed_head_left_camera_frame";
 
 // Arm-only IK for a goal within this height of the hand holds the lift where it is
 // before it lets the lift move, in metres.
@@ -89,11 +91,13 @@ struct Motion
     double restTotal() const { return sum(rest); }
 };
 
-// Tier 0 holds the poses where IK usually finds usable goals, tier 1 a wider fallback.
+// Tiers in order of preference: see sampleBasePoses. in_view marks a pose within the view
+// limit, whichever tier drew it.
 struct BaseSample
 {
     BasePose pose;
     int tier;
+    bool in_view{false};
 };
 
 struct Candidate
@@ -116,11 +120,31 @@ inline int armJointIndex(const std::string & name)
     return -1;
 }
 
+// The angle from the base's heading to the bearing to the target from `camera`, a point
+// in base_footprint, 0 to pi. The head camera tilts but does not pan, so its axis keeps
+// the base's heading, and this is how far off its image centre the target is, sideways.
+inline double viewAngle(const BasePose & base, const Position & camera, const Position & target)
+{
+    const double c = std::cos(base[2]);
+    const double s = std::sin(base[2]);
+    const double x = base[0] + c * camera[0] - s * camera[1];
+    const double y = base[1] + s * camera[0] + c * camera[1];
+    return std::abs(std::remainder(std::atan2(target[1] - y, target[0] - x) - base[2], 2.0 * M_PI));
+}
+
 // The angle from the base's heading to its bearing to the target, 0 to pi.
 inline double facingError(const BasePose & base, const Position & target)
 {
-    return std::abs(std::remainder(std::atan2(target[1] - base[1], target[0] - base[0]) - base[2], 2.0 * M_PI));
+    return viewAngle(base, {0.0, 0.0}, target);
 }
+
+// A limit on viewAngle for sampled base poses: the head camera's position in
+// base_footprint, and the largest angle in radians.
+struct ViewLimit
+{
+    Position camera;
+    double max_angle;
+};
 
 // The cost terms that depend on the base pose alone.
 inline double baseCost(const Weights & w, const BasePose & from, const BasePose & to, const Position & target)
@@ -169,9 +193,21 @@ inline double cost(const Weights & w, const Motion & m)
 // that side, which keeps the target near the head camera's view. The second tier is
 // wider, for other hand orientations. hand_z is the goal orientation's z axis in map, and
 // shoulder is the shoulder's position in base_footprint.
+//
+// With a view limit, two tiers that keep the target within view->max_angle of the head
+// camera's axis come before those two, so the robot faces what it reaches for, and a goal
+// that no pose in view reaches still gets the two tiers it got without the limit, drawn
+// from the same ranges. Keeping the target in view turns the body toward the arm's side,
+// so these tiers draw from turns up to 1.5 rad that way, keep only the poses in view, and
+// give up after kViewDrawsPerSample draws per pose. A pose of the last two tiers that
+// happens to be in view is marked in view too. Without a limit, the poses are the same as
+// before the limit existed, for the same random state.
+inline constexpr int kSamplesPerTier = 40;
+inline constexpr int kViewDrawsPerSample = 25;
+
 inline std::vector<BaseSample> sampleBasePoses(
     double goal_x, double goal_y, double hand_z_x, double hand_z_y, const BasePose & from, double shoulder_x,
-    double shoulder_y, const Weights & w, std::mt19937 & rng)
+    double shoulder_y, const Weights & w, std::mt19937 & rng, const std::optional<ViewLimit> & view = std::nullopt)
 {
     // Base behind the hand when the hand points sideways enough, otherwise on the line
     // to the target.
@@ -179,12 +215,20 @@ inline std::vector<BaseSample> sampleBasePoses(
                                                                   : std::atan2(goal_y - from[1], goal_x - from[0]);
     // Mirrors the first tier for the arm on the other side.
     const double side = shoulder_y >= 0.0 ? 1.0 : -1.0;
+    const Position target{goal_x, goal_y};
 
     struct Tier
     {
         double reach_min, reach_max, around_min, around_max, turn_min, turn_max;
+        bool in_view;
     };
-    const std::array<Tier, 2> tiers = {{{0.30, 0.60, -0.4, 0.8, -1.0, 0.0}, {0.20, 0.70, -0.8, 0.8, -1.5, 1.5}}};
+    std::vector<Tier> tiers;
+    if (view) {
+        tiers.push_back({0.30, 0.60, -0.4, 0.8, -1.0, 1.5, true});
+        tiers.push_back({0.20, 0.70, -0.8, 0.8, -1.5, 1.5, true});
+    }
+    tiers.push_back({0.30, 0.60, -0.4, 0.8, -1.0, 0.0, false});
+    tiers.push_back({0.20, 0.70, -0.8, 0.8, -1.5, 1.5, false});
     std::vector<BaseSample> samples;
     for (std::size_t t = 0; t < tiers.size(); ++t) {
         const auto & range = tiers[t];
@@ -192,17 +236,21 @@ inline std::vector<BaseSample> sampleBasePoses(
         std::uniform_real_distribution<double> around(range.around_min, range.around_max);
         std::uniform_real_distribution<double> turn(range.turn_min, range.turn_max);
         const auto first = static_cast<std::ptrdiff_t>(samples.size());
-        for (int i = 0; i < 40; ++i) {
+        const int draws = range.in_view ? kSamplesPerTier * kViewDrawsPerSample : kSamplesPerTier;
+        int kept = 0;
+        for (int i = 0; i < draws && kept < kSamplesPerTier; ++i) {
             const double r = reach(rng);
             const double a = approach + side * around(rng);
             const double yaw = approach + side * turn(rng);
-            samples.push_back(
-                {{goal_x - r * std::cos(a) - (std::cos(yaw) * shoulder_x - std::sin(yaw) * shoulder_y),
-                  goal_y - r * std::sin(a) - (std::sin(yaw) * shoulder_x + std::cos(yaw) * shoulder_y),
-                  std::remainder(yaw, 2.0 * M_PI)},
-                 static_cast<int>(t)});
+            const BasePose pose{
+                goal_x - r * std::cos(a) - (std::cos(yaw) * shoulder_x - std::sin(yaw) * shoulder_y),
+                goal_y - r * std::sin(a) - (std::sin(yaw) * shoulder_x + std::cos(yaw) * shoulder_y),
+                std::remainder(yaw, 2.0 * M_PI)};
+            const bool in_view = view && viewAngle(pose, view->camera, target) <= view->max_angle;
+            if (range.in_view && !in_view) continue;
+            samples.push_back({pose, static_cast<int>(t), in_view});
+            ++kept;
         }
-        const Position target{goal_x, goal_y};
         std::stable_sort(samples.begin() + first, samples.end(), [&](const BaseSample & a, const BaseSample & b) {
             return baseCost(w, from, a.pose, target) < baseCost(w, from, b.pose, target);
         });
@@ -283,6 +331,46 @@ private:
     std::size_t next_{0};
     int tier_{-1};
     std::vector<Candidate> held_;
+};
+
+// A CandidateSearch over the samples in view, then one over the others, each handing out
+// at most `attempts` candidates. Plans that fail at poses in view never use up the
+// attempts a goal gets without the view limit. Without a limit, no sample is in view and
+// this is one CandidateSearch.
+class ViewFirstSearch
+{
+public:
+    ViewFirstSearch(
+        const std::vector<BaseSample> & samples, const Weights & w, const BasePose & from, const Position & target,
+        const Joints & current, const Joints & rest, std::size_t max_candidates, int attempts)
+    : attempts_(attempts)
+    {
+        std::vector<BaseSample> in_view;
+        std::vector<BaseSample> others;
+        for (const auto & sample : samples) (sample.in_view ? in_view : others).push_back(sample);
+        searches_.emplace_back(std::move(in_view), w, from, target, current, rest, max_candidates);
+        searches_.emplace_back(std::move(others), w, from, target, current, rest, max_candidates);
+    }
+
+    // As CandidateSearch::next.
+    template <typename Solve>
+    std::optional<Candidate> next(Solve && solve)
+    {
+        for (; group_ < searches_.size(); ++group_, handed_ = 0) {
+            if (handed_ >= attempts_) continue;
+            if (auto candidate = searches_[group_].next(solve)) {
+                ++handed_;
+                return candidate;
+            }
+        }
+        return std::nullopt;
+    }
+
+private:
+    int attempts_;
+    std::vector<CandidateSearch> searches_;
+    std::size_t group_{0};
+    int handed_{0};
 };
 
 }  // namespace whole_body_goal

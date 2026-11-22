@@ -868,7 +868,7 @@ The node's defaults weigh base travel and, at 0.3, the arm's distance from
 stands near the target, and goal postures stay near `rest_pose` where a little more
 base travel allows it.
 
-`commander.launch.py` changes five of them:
+`commander.launch.py` changes five of them, and sets a view limit:
 
 | Parameter | `commander.launch.py` | Effect |
 | --- | --- | --- |
@@ -877,10 +877,12 @@ base travel allows it.
 | `whole_body_weight_facing` | 0.5 | The robot turns toward the target |
 | `whole_body_weight_arm_joints` | `[0.5, 0.5, 0.3, 0.15, 0.15, 0.1, 0.1]` | The shoulder and elbow move less than the wrist |
 | `whole_body_weight_rest` | `[0.7, 0.7, 0.5, 0.3, 0.1, 0.1, 0.1]` | The shoulder and elbow end near `whole_body_rest_state`, the wrist turns freely |
+| `whole_body_max_view_angle` | 0.61 | Base poses that keep the target within 35° of the head camera's axis come first, see [Keep the target in view](#keep-the-target-in-view) |
 
-Against the launch file's weights before 2026-11-22, the target ended about 30° off
-the robot's heading instead of 47° to 49°, for 5 to 6 cm more base travel, 0.6 rad more
-arm motion and about 0.4 s more search per goal, see
+Against the launch file's weights before 2026-11-22, the target ended about 17° off
+the robot's heading instead of 47° to 49°, and about 21° off the head camera's axis.
+That cost 4 to 6 cm more base travel, about 0.7 rad more arm motion, and about 1.1 s
+more search per goal, 0.8 s of it for the view limit, see
 [Compare weights in the benchmark](#compare-weights-in-the-benchmark).
 Every launch file that includes it, such as `whole_body_demo.launch.py`, gets these
 values.
@@ -889,7 +891,8 @@ values.
 | --- | --- |
 | The nearest usable base pose, the arm to do the rest, and the fastest search | `whole_body_weight_rest`, `whole_body_weight_arm_joints` and `whole_body_weight_lift` 0.0 |
 | The base to turn less | `whole_body_weight_base_yaw` 0.3 |
-| The robot to face the target more squarely, for the head camera | `whole_body_weight_facing` 3.0 |
+| The target closer to the head camera's axis, or the view limit off | `whole_body_max_view_angle` 0.4, or 4.0 for off |
+| The robot to face the target more squarely without a view limit | `whole_body_weight_facing` 3.0 |
 | The arm to move less, and the base a little more | `whole_body_weight_arm_joints` 0.1 on every joint |
 | One joint to move less, such as the shoulder (joint1) | A weight on that joint alone: `[0.3, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]` |
 | The lift to stay near its height. It moves at 0.03 m/s, so it often sets the duration of the motion | `whole_body_weight_lift` 3.0 |
@@ -909,21 +912,24 @@ pixi run ros2 param set /bimanual_commander whole_body_rest_state hands_up
 decimal point: the weights are doubles and reject integers, and `ros2 param set` reads
 `[0.3, 0.0]` as an array of doubles but `[0.3, 0]` as an array of strings. The commander
 also rejects a negative or infinite weight, an array without seven values, a
-`whole_body_candidates` below 1, and a rest
-state that `left_arm_lift` or `right_arm_lift` lacks (`pre-place` exists for the left
+`whole_body_candidates` below 1, a `whole_body_max_view_angle` of 0 or less, an empty
+`whole_body_view_frame`, and a rest state that `left_arm_lift` or `right_arm_lift` lacks (`pre-place` exists for the left
 arm only). To change a default, add the value to the commander's `parameters` in
 `commander.launch.py`.
 
 The commander logs the choice of every goal that moves the base:
 
 ```text
-Whole-body goal on whole_body_left: candidate 1 of 8 usable, cost 2.287 (base 1.101 m 0.505 rad, facing 0.612 rad off the target, lift 0.205 m, arm 4.445 rad, 3.953 rad from rest state 'rest_pose')
+Whole-body goal on whole_body_right: candidate 1 of 1 usable, cost 4.298 (base 1.043 m 0.193 rad, facing 0.202 rad off the target, 0.445 rad off the camera's axis, lift 0.092 m, arm 5.977 rad, 6.002 rad from rest state 'rest_pose')
 ```
 
-`candidate 1` is the first base pose planned to, and `8 usable` the number of usable
-poses held up to then: with the defaults the search usually fills all
-`whole_body_candidates` before it picks one. The numbers in brackets are the
-unweighted motion of that candidate, so they show what a weight would trade. With only
+`candidate 1` is the first base pose planned to, and `1 usable` the number of usable
+poses held up to then. Without a view limit, the search usually fills all
+`whole_body_candidates` before it picks one. Fewer poses in view have a usable IK
+solution, so with the limit it often holds one or two. The numbers in brackets are the
+unweighted motion of that candidate, so they show what a weight would trade. The angle
+off the camera's axis shows only with a view limit, see
+[Keep the target in view](#keep-the-target-in-view). With only
 the base terms weighted (`whole_body_weight_rest`, `whole_body_weight_arm_joints` and
 `whole_body_weight_lift` 0.0), the search stops at the first usable pose and logs
 `candidate 1 of 1 usable`.
@@ -964,11 +970,59 @@ simulation, a side grasp's pre-grasp 0.39 m above the hand left the forearm at t
 table top's height, and the straight approach stopped where the forearm met the table.
 Use an arm group when the base must not move, see [Keep the base still](#keep-the-base-still).
 
+#### Keep the target in view { #keep-the-target-in-view }
+
+The facing weight ranks base poses only among those sampled, and the sampler's first
+tier turns the body up to 1 rad away from the target on the arm's side, see
+[How a whole-body goal runs](#whole-body-parameters). So a weight alone often leaves
+the target outside the head camera's view after the reach. `whole_body_max_view_angle`
+is a limit instead of a weight. Before it solves IK, the commander samples two more
+tiers of base poses, keeps only those that leave the target within that angle of the
+head camera's axis, and tries them first, together with any pose of the other two tiers
+that happens to be in view. The head tilts but does not pan, so the axis
+points along the base's heading. The angle is measured from `whole_body_view_frame`,
+`zed_head_left_camera_frame` by default, about 0.28 m ahead of the base centre: from
+there a target close beside the robot is further off the axis than from the base
+centre. The ZED's horizontal half field of view is about 55°, so `commander.launch.py`'s
+0.61 rad (35°) leaves room for the hand and the object around the target.
+
+A goal that no pose in view reaches gets the two tiers of base poses it got without the
+limit. The poses in view get five plans and the others five more, so failed plans in
+view never take plans away from a goal that works without the limit. When a goal that
+moves the base ends past the limit, the commander warns that the camera may not see the
+target. A goal the arm reaches without moving the base is never checked:
+
+```text
+Whole-body goal on whole_body_left ends 1.032 rad off zed_head_left_camera_frame's axis, past whole_body_max_view_angle 0.610: no base pose in view reached it
+```
+
+A goal whose view frame has no transform in `base_footprint` samples without the limit,
+and the commander logs `Sampling base poses without whole_body_max_view_angle`.
+
+IK at each pose starts from `whole_body_rest_state`, and that start decides how many
+poses in view get a solution. In the commander's launch test, for the hand pointing
+forward 1.75 m ahead and 1.05 m up, 1 to 3 of about 80 poses in view had a usable
+solution from `rest_pose`, and none from `standby`, so those goals often fell back.
+From `home`, the same goal ended in view in 10 of 10 runs. Table-height goals in the
+benchmark below reached in view from `rest_pose`.
+
+Any value from π up turns the limit off, live. The node's default is π:
+
+```bash
+pixi run ros2 param set /bimanual_commander whole_body_max_view_angle 4.0
+pixi run ros2 param set /bimanual_commander whole_body_max_view_angle 0.61
+```
+
+Without the limit, the commander samples the same base poses as before the limit
+existed. With it, the fallback poses are drawn from the same ranges but are not the same
+poses, because the poses in view use up random draws first.
+
 #### Compare weights in the benchmark
 
 The planning benchmark plans the same whole-body goals once per preset. A goal gets the
-same sampled base poses in every preset, so the differences come from the weights and
-the rest state alone. It needs no simulator:
+same sampled base poses in every preset without `view`, so the differences between
+those come from the weights and the rest state alone. A preset with `view` samples the
+poses in view first, and its other poses differ too. It needs no simulator:
 
 ```bash
 pixi run ros2 launch openarm_bimanual_moveit_config run_planning_benchmark.launch.py \
@@ -977,12 +1031,50 @@ pixi run ros2 launch openarm_bimanual_moveit_config run_planning_benchmark.launc
 ```
 
 Presets are separated by `;`. Each is a name followed by `key=value` pairs:
-`base_xy`, `base_yaw`, `facing`, `lift`, `rest_state`, `candidates`, and `arm` and
+`base_xy`, `base_yaw`, `facing`, `lift`, `rest_state`, `candidates`, `view`
+(`whole_body_max_view_angle`, measured from `zed_head_left_camera_frame`), and `arm` and
 `rest`, each with one value for all seven joints or seven values separated by `/`
 (`arm=0.3/0/0/0/0/0/0`). Keys left out keep the node's defaults, not those of
 `commander.launch.py`, so give every weight to compare against the launch file. The console
-prints the mean motion of each preset over the goals it reached, and the JSON file
-has the motion and cost of every goal.
+prints the mean motion of each preset over the goals it reached, with the mean angle
+between the head camera's axis and the target and the number of goals past 0.61 rad. The
+JSON file has the motion, cost and camera angle of every goal.
+
+??? info "Results of 2026-11-22: view limit"
+    The same scenes, padding, planner, idle-arm states and goals as the facing weights
+    below. Every preset reached the 36 goals 0.15 m above the table, all with a base move,
+    and none reached the 36 goals 0.03 m above it. Every row keeps the launch file's
+    weights. The first two have no view limit, and the last adds the launch file's
+    `view=0.61`. Camera is the angle between the head camera's axis and the target, and
+    Past 35° counts the goals that ended past 0.61 rad. Times and IK calls are medians.
+
+    `scenes:=boxes`:
+
+    | Preset | Median time | IK calls | Base travel | Base turn | Facing | Camera | Past 35° | Lift travel | Arm motion | From the rest state |
+    | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+    | No limit | 1.59 s | 28 | 0.67 m | 0.43 rad | 28° | 41° | 16 of 36 | 0.036 m | 4.88 rad | 4.11 rad |
+    | `facing=3.0`, no limit | 1.61 s | 26 | 0.66 m | 0.26 rad | 18° | 24° | 6 of 36 | 0.057 m | 4.98 rad | 4.39 rad |
+    | `view=0.61`, the launch file's | 2.47 s | 46 | 0.67 m | 0.32 rad | 17° | 22° | 0 of 36 | 0.075 m | 5.06 rad | 4.43 rad |
+
+    `scenes:=octomap:0.03`:
+
+    | Preset | Median time | IK calls | Base travel | Base turn | Facing | Camera | Past 35° | Lift travel | Arm motion | From the rest state |
+    | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+    | No limit | 1.85 s | 26 | 0.67 m | 0.40 rad | 27° | 39° | 14 of 36 | 0.044 m | 4.85 rad | 4.11 rad |
+    | `facing=3.0`, no limit | 2.00 s | 30 | 0.65 m | 0.25 rad | 19° | 26° | 5 of 36 | 0.060 m | 4.98 rad | 4.36 rad |
+    | `view=0.61`, the launch file's | 2.63 s | 46 | 0.66 m | 0.30 rad | 17° | 21° | 0 of 36 | 0.085 m | 4.98 rad | 4.40 rad |
+
+    - The limit ends every reached goal in view, about 21° off the camera's axis.
+      Without it, 14 to 16 of 36 goals end past 35°, and a facing weight of 3.0 still
+      leaves 5 or 6.
+    - It costs 0.8 to 0.9 s per goal, all of it IK: 13% of the base poses tried had a
+      usable solution, against 37% without the limit, so the median goal takes 46 IK
+      calls instead of 26 to 28. Planning took the same time.
+    - A goal that nothing reaches fails after 8.4 s instead of 4.3 s, because it makes
+      166 IK calls instead of 86: the poses in view, then the two tiers it got without
+      the limit.
+    - The arm ends about 0.3 rad further from `rest_pose`, as with `facing=3.0`, and
+      the lift moves about 4 cm more.
 
 ??? info "Results of 2026-11-22: facing weights"
     `scenes:=boxes,octomap:0.03 wb_clearances:=3,15`, 0.03 m padding on every arm link,
@@ -1121,7 +1213,8 @@ has the motion and cost of every goal.
     - **They choose among the sampled poses, and sample none of their own.** The
       samples keep the shoulder 0.3 to 0.6 m behind the hand (0.2 to 0.7 m in the
       second tier), whatever the weights. The second tier is only scored once the
-      first has nothing usable that plans.
+      first has nothing usable that plans. With a view limit, two tiers of poses in
+      view come before them, see [Keep the target in view](#keep-the-target-in-view).
     - **One IK solution per base pose.** TRAC-IK returns the solution nearest its seed,
       `whole_body_rest_state`. A different arm posture at the same base pose is never
       scored. So the rest state changes the arm posture even with
@@ -1129,9 +1222,10 @@ has the motion and cost of every goal.
     - **Straight-line motion.** Base travel is the distance from the start to the goal
       pose, and joint motion is the difference of the start and goal values. The
       planned path can be longer.
-    - **At most five plans.** When a plan fails, the search goes on to the next
-      cheapest candidate, and solves more poses first if one of them could be
-      cheaper. After five failed plans the goal fails.
+    - **At most five plans, or ten with a view limit.** When a plan fails, the search
+      goes on to the next cheapest candidate, and solves more poses first if one of
+      them could be cheaper. After five failed plans the goal fails. With a view
+      limit, the poses in view get five plans and the others five more.
     - **All weights at zero** make every candidate cost nothing, so the first usable
       sample wins, in random order. Keep at least one weight above zero.
 
@@ -1250,8 +1344,10 @@ take effect on the next goal. `base_mode` is read once, at startup.
 | `whole_body_weight_arm_joints` | seven `0.0` | Cost per radian of each joint of the reaching arm, joint1 to joint7. `commander.launch.py` sets `[0.5, 0.5, 0.3, 0.15, 0.15, 0.1, 0.1]`. |
 | `whole_body_weight_rest` | `0.3` | Cost per radian between the goal's arm joints and `whole_body_rest_state`: one weight for all seven joints, or seven. `commander.launch.py` sets `[0.7, 0.7, 0.5, 0.3, 0.1, 0.1, 0.1]`. |
 | `whole_body_candidates` | `8` | Most usable base poses the search holds and compares before it plans the cheapest. More can find a cheaper pose, for more IK calls. |
+| `whole_body_max_view_angle` | π, off | Most angle in radians between the head camera's axis and the target at the base poses sampled first. π or more turns the limit off. `commander.launch.py` sets `0.61`. |
+| `whole_body_view_frame` | `zed_head_left_camera_frame` | Frame the view angle is measured from. Its position in `base_footprint` is looked up when a goal starts. |
 
-The last eight are explained in [Tune whole-body goals](#tune-whole-body-goals).
+The last ten are explained in [Tune whole-body goals](#tune-whole-body-goals).
 
 A goal the arm reaches alone uses the arm groups' `max_velocity_scaling_factor`
 and `max_acceleration_scaling_factor`. The base limits are `virtual_joint/*` in
@@ -1272,7 +1368,8 @@ and `max_acceleration_scaling_factor`. The base limits are `virtual_joint/*` in
     4. Otherwise it samples base poses that put the arm's shoulder behind the hand, and
        solves IK at each, seeded from `whole_body_rest_state`. It ranks the usable ones
        by the cost in [Tune whole-body goals](#tune-whole-body-goals), and plans to up to
-       five, cheapest first.
+       five, cheapest first. With a view limit, the poses in view get five plans and the
+       others five more.
     5. Each plan first runs in a small box, 0.3 m around the start and the end of the
        move, for at most 2 s. Only if it finds no path there does it run in a 5 m box.
        RRTConnect samples the base uniformly in the box, and path simplification does
@@ -1304,7 +1401,10 @@ and `max_acceleration_scaling_factor`. The base limits are `virtual_joint/*` in
     only once the first tier has none left that is usable and plans, whatever their
     cost. So the base often arrives turned away from the target, which matters if the
     head camera has to see it. `whole_body_weight_facing` ranks the poses that face the
-    target first, within a tier.
+    target first, within a tier. With `whole_body_max_view_angle` below π, two more
+    tiers of 40 come before these two. They have the same reach and placement, the body
+    turned up to 1.5 rad toward the arm's side, and only poses that keep the target in
+    view, see [Keep the target in view](#keep-the-target-in-view).
 
     A pose goal at z = 1.05 m often needs the lift at the top. The lift moves at
     0.03 m/s, so it often sets the duration of the whole motion.
