@@ -15,7 +15,8 @@
 //   - the same pose goals solved IK first, as the commander's ik_first_enable does: IK,
 //     then a plan to the joint solution, with the pose goal as the fallback,
 //   - whole-body goals, following the steps of WholeBodyOption::moveTo, once per set of
-//     goal weights given with --wb-presets.
+//     goal weights given with --wb-presets and once per value of the commander's
+//     whole_body_ik_solver given with --wb-ik (full_body, sampled, or both separated by ',').
 // Launch it with run_planning_benchmark.launch.py in openarm_bimanual_moveit_config.
 
 #include <algorithm>
@@ -50,6 +51,7 @@
 #include <random_numbers/random_numbers.h>
 #include <rclcpp/rclcpp.hpp>
 
+#include "dls_ik_moveit.hpp"
 #include "whole_body_goal.hpp"
 
 namespace
@@ -478,6 +480,9 @@ struct PlanOutcome
   std::string hand;             // the group's last link
   double hand_path{0.0};        // path length of the hand in the model frame, m
   double hand_straight{0.0};    // distance between the hand's first and last positions, m
+  // With a rest posture given to plan(): the largest sum over its joints of the distance
+  // from it at any waypoint, rad.
+  double rest_max{0.0};
 };
 
 // The OMPL planner of the arm sections' plans, set once from --planner-id before the first
@@ -498,7 +503,7 @@ PlanOutcome plan(
     const planning_pipeline::PlanningPipeline & pipeline, const planning_scene::PlanningSceneConstPtr & scene,
     const moveit::core::RobotState & start, const moveit_msgs::msg::Constraints & goal, const std::string & group,
     double seconds, int attempts, const Eigen::Vector2d & ws_min, const Eigen::Vector2d & ws_max,
-    const std::string & planner = planner_id)
+    const std::string & planner = planner_id, const whole_body_goal::Joints * rest = nullptr)
 {
   planning_interface::MotionPlanRequest req;
   req.group_name = group;
@@ -555,6 +560,11 @@ PlanOutcome plan(
       const Eigen::Vector2d p = xy(s) - b0;
       const double t = along.squaredNorm() < 1e-12 ? 0.0 : std::clamp(p.dot(along) / along.squaredNorm(), 0.0, 1.0);
       out.base_offline = std::max(out.base_offline, (p - t * along).norm());
+      if (rest) {
+        double from_rest = 0.0;
+        for (const auto & [name, value] : *rest) from_rest += std::abs(s.getVariablePosition(name) - value);
+        out.rest_max = std::max(out.rest_max, from_rest);
+      }
       for (size_t k = 0; k < joints.size(); ++k) {
         const double a = first.getVariablePosition(joints[k]);
         const double b = last.getVariablePosition(joints[k]);
@@ -594,12 +604,12 @@ PlanOutcome plan(
     const planning_pipeline::PlanningPipeline & pipeline, const planning_scene::PlanningSceneConstPtr & scene,
     const moveit::core::RobotState & start, const moveit::core::RobotState & goal, const std::string & group,
     double seconds, int attempts, const Eigen::Vector2d & ws_min, const Eigen::Vector2d & ws_max,
-    const std::string & planner = planner_id)
+    const std::string & planner = planner_id, const whole_body_goal::Joints * rest = nullptr)
 {
   return plan(
       pipeline, scene, start,
       kinematic_constraints::constructGoalConstraints(goal, start.getRobotModel()->getJointModelGroup(group), 0.001),
-      group, seconds, attempts, ws_min, ws_max, planner);
+      group, seconds, attempts, ws_min, ws_max, planner, rest);
 }
 
 // A pose goal for `link` the way MoveGroupInterface::setPoseTarget builds it, with the
@@ -660,9 +670,27 @@ bool nearJointLimit(const moveit::core::RobotState & state, const moveit::core::
   return false;
 }
 
+// One dls_ik::solve of whole_body_ik_solver full_body, and what became of its solution.
+struct DlsSolve
+{
+  std::string free;  // the joints it moved: arm, arm_lift or whole_body
+  std::string seed;  // current or rest
+  dls_ik::Result ik;
+  double ms{0.0};
+  double from_rest{0.0};  // sum over the rest state's joints of |q - rest| at the solution, rad
+  // planned, plan_failed, plan_spun, missed, on_limit, clearance, view or duplicate (the
+  // solution of an earlier solve).
+  std::string outcome;
+};
+
 struct WholeBodyOutcome
 {
   std::string result;  // arm_only, base_moved, no_base_pose, plan_failed
+  // Where the planned goal came from: arm_trac or arm_dls for arm_only, full_body or
+  // sampled for base_moved, empty without a goal.
+  std::string goal_from;
+  std::vector<DlsSolve> dls;  // in the order they ran
+  // ik_calls and ik_ms count the DLS solves too.
   double total_ms{0.0}, ik_ms{0.0}, plan_ms{0.0};
   int ik_calls{0}, samples_tried{0}, samples_with_ik{0}, samples_on_limit{0}, samples_clear{0}, plans_tried{0};
   int wide_box_plans{0};  // base plans in the 5 m box
@@ -676,13 +704,14 @@ struct WholeBodyOutcome
 
 // The steps of WholeBodyOption::moveTo for one goal, in process. reseeds > 0 retries a
 // failed IK call that many times with random seeds, which /compute_ik with TRAC-IK
-// 2.0.2 does not do.
+// 2.0.2 does not do. With `chain`, the steps of whole_body_ik_solver full_body, otherwise
+// those of sampled.
 WholeBodyOutcome wholeBodyGoal(
     const planning_pipeline::PlanningPipeline & pipeline, const planning_scene::PlanningSceneConstPtr & scene,
     const moveit::core::RobotState & current, const Eigen::Isometry3d & goal, const std::string & body_group,
     const std::string & arm_group, const std::string & lift_held_group, const std::string & tip,
-    const std::string & shoulder, const WbPreset & preset, double planning_time, int reseeds,
-    random_numbers::RandomNumberGenerator & rng, std::mt19937 & sampler_rng)
+    const std::string & shoulder, const WbPreset & preset, dls_ik::MoveItChain * chain, double planning_time,
+    int reseeds, random_numbers::RandomNumberGenerator & rng, std::mt19937 & sampler_rng)
 {
   WholeBodyOutcome out;
   const auto t0 = Clock::now();
@@ -726,48 +755,183 @@ WholeBodyOutcome wholeBodyGoal(
     return false;
   };
 
-  // Arm alone: two calls on the arm's own group, which hold the lift where it is, and four
-  // on the arm and lift, the held ones first only for a goal near the hand's height (see
-  // whole_body_goal::holdLiftFirst). Each pair alternates the current state and the rest seed.
-  const bool hold_first =
-      whole_body_goal::holdLiftFirst(goal.translation().z(), current.getGlobalLinkTransform(tip).translation().z());
-  for (int i = 0; i < 6; ++i) {
-    moveit::core::RobotState solution(current);
-    const bool held = hold_first ? i < 2 : i >= 4;
-    const int seed = hold_first ? (i < 2 ? i : i - 2) : (i < 4 ? i : i - 4);
-    if (!solve(current, held ? lift_held : arm, seed, solution, nullptr)) continue;
+  // The arm-only plan of moveTo, retried while it fails validation as
+  // WholeBodyOption::planRetryingInvalid does.
+  const auto plan_arm = [&](const moveit::core::RobotState & solution, const char * goal_from) {
+    const Eigen::Vector2d lo(base[0] - 1.0, base[1] - 1.0);
+    const Eigen::Vector2d hi(base[0] + 1.0, base[1] + 1.0);
     const auto p0 = Clock::now();
-    auto outcome = plan(
-        pipeline, scene, current, solution, arm_group, planning_time, wb_attempts,
-        Eigen::Vector2d(base[0] - 1.0, base[1] - 1.0), Eigen::Vector2d(base[0] + 1.0, base[1] + 1.0), wb_planner_id);
-    ++out.plans_tried;
-    for (int r = 0; r < wb_invalid_retries && outcome.code == moveit_msgs::msg::MoveItErrorCodes::INVALID_MOTION_PLAN;
+    PlanOutcome outcome;
+    for (int r = 0; r <= wb_invalid_retries &&
+                    (r == 0 || outcome.code == moveit_msgs::msg::MoveItErrorCodes::INVALID_MOTION_PLAN);
          ++r) {
-      outcome = plan(
-          pipeline, scene, current, solution, arm_group, planning_time, wb_attempts,
-          Eigen::Vector2d(base[0] - 1.0, base[1] - 1.0), Eigen::Vector2d(base[0] + 1.0, base[1] + 1.0), wb_planner_id);
       ++out.plans_tried;
+      outcome = plan(
+          pipeline, scene, current, solution, arm_group, planning_time, wb_attempts, lo, hi, wb_planner_id,
+          &preset.rest);
     }
     out.plan_ms += msSince(p0);
-    if (outcome.ok) {
-      out.result = "arm_only";
+    if (!outcome.ok) return false;
+    out.result = "arm_only";
+    out.goal_from = goal_from;
+    out.path = outcome;
+    out.motion = whole_body_goal::measure(base, base, target, current_joints, groupJoints(solution, arm), preset.rest);
+    out.cost = whole_body_goal::cost(preset.weights, out.motion);
+    out.camera = whole_body_goal::viewAngle(base, camera, target);
+    out.total_ms = msSince(t0);
+    return true;
+  };
+  // As WholeBodyOption::planToBase: plan the body to `solution` in a box 0.3 m around the
+  // base's start and goal, then in one 5 m around them, each retried while it fails
+  // validation. `spun` marks a plan that WholeBodyOption rejects for turning the base more
+  // than half a turn past the heading change.
+  const auto plan_body = [&](const BasePose & sample, const moveit::core::RobotState & solution, bool & spun) {
+    const Eigen::Vector2d lo(std::min(base[0], sample[0]), std::min(base[1], sample[1]));
+    const Eigen::Vector2d hi(std::max(base[0], sample[0]), std::max(base[1], sample[1]));
+    constexpr int kInvalid = moveit_msgs::msg::MoveItErrorCodes::INVALID_MOTION_PLAN;
+    const auto p0 = Clock::now();
+    const auto plan_in_box = [&](double margin, double seconds) {
+      PlanOutcome outcome;
+      for (int r = 0; r <= wb_invalid_retries && (r == 0 || outcome.code == kInvalid); ++r) {
+        ++out.plans_tried;
+        outcome = plan(
+            pipeline, scene, current, solution, body_group, seconds, wb_attempts,
+            lo - Eigen::Vector2d(margin, margin), hi + Eigen::Vector2d(margin, margin), wb_planner_id,
+            &preset.rest);
+      }
+      return outcome;
+    };
+    auto outcome = plan_in_box(0.3, std::min(2.0, planning_time));
+    if (!outcome.ok && (wb_invalid_retries == 0 || outcome.code != kInvalid)) {
+      const int before = out.plans_tried;
+      outcome = plan_in_box(5.0, planning_time);
+      out.wide_box_plans += out.plans_tried - before;
+    }
+    out.plan_ms += msSince(p0);
+    spun = outcome.ok && outcome.base_turn > std::abs(std::remainder(sample[2] - base[2], 2.0 * M_PI)) + M_PI;
+    return outcome;
+  };
+
+  const bool hold_first =
+      whole_body_goal::holdLiftFirst(goal.translation().z(), current.getGlobalLinkTransform(tip).translation().z());
+  std::optional<whole_body_goal::ViewLimit> view;
+  if (preset.max_view_angle < M_PI) view = whole_body_goal::ViewLimit{camera, preset.max_view_angle};
+  // The DLS solves of whole_body_ik_solver full_body, called only with `chain`.
+  const auto now = groupJoints(current, model->getJointModelGroup(body_group));
+  auto at_rest = now;
+  for (const auto & [name, value] : preset.rest) at_rest[name] = value;
+  const auto facing_target = whole_body_goal::headingToward(base, {target[0], target[1]});
+  const auto dls_solve = [&](dls_ik::Free free, bool from_rest, moveit::core::RobotState & solution) -> DlsSolve & {
+    DlsSolve record;
+    record.free = free == dls_ik::Free::Arm ? "arm" : free == dls_ik::Free::ArmAndLift ? "arm_lift" : "whole_body";
+    record.seed = from_rest ? "rest" : "current";
+    const auto s0 = Clock::now();
+    record.ik = dls_ik::solve(
+        chain->function(), chain->joints(now, preset.rest, free, facing_target),
+        chain->vector(from_rest ? at_rest : now), goal);
+    record.ms = msSince(s0);
+    ++out.ik_calls;
+    out.ik_ms += record.ms;
+    solution = current;
+    for (const auto & [name, value] : chain->named(record.ik.q)) solution.setVariablePosition(name, value);
+    solution.update();
+    for (const auto & [name, value] : preset.rest) {
+      record.from_rest += std::abs(solution.getVariablePosition(name) - value);
+    }
+    out.dls.push_back(std::move(record));
+    return out.dls.back();
+  };
+  // The checks of both WholeBodyOption steps before a plan: empty when the solution passes.
+  const auto check = [&](const DlsSolve & record, const moveit::core::RobotState & solution) -> std::string {
+    if (!record.ik.reached) return "missed";
+    if (nearJointLimit(solution, arm)) return "on_limit";
+    std::string pairs;
+    if (!goalClear(*scene, solution, &pairs)) {
+      out.rejections[std::string(toString(CallResult::kClearance)) + (pairs.empty() ? "" : " " + pairs)]++;
+      return "clearance";
+    }
+    return "";
+  };
+
+  // WholeBodyOption::solveForArmAlone, the base held. For the lift held and the lift free, in
+  // holdLiftFirst's order: with `chain`, the DLS from the current posture and from the rest
+  // state, then TRAC-IK, two calls on the arm's own group, which holds the lift where it is,
+  // or four on the arm and lift, each pair alternating the current state and the rest seed.
+  // Only the first usable solution is planned to: the commander moves on after one failed
+  // arm plan.
+  const auto arm_alone = [&]() {
+    for (const bool held : {hold_first, !hold_first}) {
+      if (chain) {
+        for (const bool from_rest : {false, true}) {
+          moveit::core::RobotState solution(current);
+          auto & record = dls_solve(held ? dls_ik::Free::Arm : dls_ik::Free::ArmAndLift, from_rest, solution);
+          record.outcome = check(record, solution);
+          if (!record.outcome.empty()) continue;
+          const bool planned = plan_arm(solution, "arm_dls");
+          record.outcome = planned ? "planned" : "plan_failed";
+          return planned;
+        }
+      }
+      for (int seed = 0; seed < (held ? 2 : 4); ++seed) {
+        moveit::core::RobotState solution(current);
+        if (solve(current, held ? lift_held : arm, seed, solution, nullptr)) return plan_arm(solution, "arm_trac");
+      }
+    }
+    return false;
+  };
+  if (arm_alone()) return out;
+
+  if (chain) {
+    // WholeBodyOption::planWithFullBodyIk: the whole body from the current posture, then
+    // from the rest state unless that ends in the same state.
+    const auto limits = chain->joints(now, preset.rest, dls_ik::Free::WholeBody, facing_target);
+    std::vector<Eigen::VectorXd> tried;
+    for (const bool from_rest : {false, true}) {
+      moveit::core::RobotState solution(current);
+      auto & record = dls_solve(dls_ik::Free::WholeBody, from_rest, solution);
+      const auto same = [&](const Eigen::VectorXd & q) { return dls_ik::sameSolution(limits, q, record.ik.q, 1e-3); };
+      if (std::any_of(tried.begin(), tried.end(), same)) {
+        record.outcome = "duplicate";
+        continue;
+      }
+      tried.push_back(record.ik.q);
+      record.outcome = check(record, solution);
+      if (!record.outcome.empty()) continue;
+      const BasePose sample = {
+          solution.getVariablePosition("virtual_joint/x"), solution.getVariablePosition("virtual_joint/y"),
+          solution.getVariablePosition("virtual_joint/theta")};
+      if (view && whole_body_goal::viewAngle(sample, camera, target) > view->max_angle) {
+        record.outcome = "view";
+        continue;
+      }
+      bool spun = false;
+      const auto outcome = plan_body(sample, solution, spun);
+      if (spun) {
+        out.rejections["plan_spun"]++;
+        record.outcome = "plan_spun";
+        continue;
+      }
+      if (!outcome.ok) {
+        out.rejections["plan_failed code " + std::to_string(outcome.code)]++;
+        record.outcome = "plan_failed";
+        continue;
+      }
+      record.outcome = "planned";
+      out.result = "base_moved";
+      out.goal_from = "full_body";
       out.path = outcome;
-      out.motion = whole_body_goal::measure(
-          base, base, {goal.translation().x(), goal.translation().y()}, current_joints, groupJoints(solution, arm),
-          preset.rest);
+      out.motion =
+          whole_body_goal::measure(base, sample, target, current_joints, groupJoints(solution, arm), preset.rest);
       out.cost = whole_body_goal::cost(preset.weights, out.motion);
-      out.camera = whole_body_goal::viewAngle(base, camera, target);
+      out.camera = whole_body_goal::viewAngle(sample, camera, target);
       out.total_ms = msSince(t0);
       return out;
     }
-    break;  // the commander moves on to base sampling after one failed arm plan
   }
 
   const Eigen::Isometry3d shoulder_in_base = current.getGlobalLinkTransform("base_footprint").inverse() *
                                              current.getGlobalLinkTransform(shoulder);
   const Eigen::Vector3d hand_z = goal.linear().col(2);
-  std::optional<whole_body_goal::ViewLimit> view;
-  if (preset.max_view_angle < M_PI) view = whole_body_goal::ViewLimit{camera, preset.max_view_angle};
   const auto samples = whole_body_goal::sampleBasePoses(
       goal.translation().x(), goal.translation().y(), hand_z.x(), hand_z.y(), base,
       shoulder_in_base.translation().x(), shoulder_in_base.translation().y(), preset.weights, sampler_rng, view);
@@ -805,36 +969,15 @@ WholeBodyOutcome wholeBodyGoal(
     setBase(solution, sample);
     for (const auto & [name, value] : candidate->joints) solution.setVariablePosition(name, value);
     solution.update();
-    const Eigen::Vector2d lo(std::min(base[0], sample[0]), std::min(base[1], sample[1]));
-    const Eigen::Vector2d hi(std::max(base[0], sample[0]), std::max(base[1], sample[1]));
-    const auto p0 = Clock::now();
-    constexpr int kInvalid = moveit_msgs::msg::MoveItErrorCodes::INVALID_MOTION_PLAN;
-    // As WholeBodyOption::planRetryingInvalid: plan, then plan again in the same box while
-    // the plan fails validation.
-    const auto plan_in_box = [&](double margin, double seconds) {
-      PlanOutcome outcome;
-      for (int r = 0; r <= wb_invalid_retries && (r == 0 || outcome.code == kInvalid); ++r) {
-        ++out.plans_tried;
-        outcome = plan(
-            pipeline, scene, current, solution, body_group, seconds, wb_attempts,
-            lo - Eigen::Vector2d(margin, margin), hi + Eigen::Vector2d(margin, margin), wb_planner_id);
-      }
-      return outcome;
-    };
-    auto outcome = plan_in_box(0.3, std::min(2.0, planning_time));
-    if (!outcome.ok && (wb_invalid_retries == 0 || outcome.code != kInvalid)) {
-      const int before = out.plans_tried;
-      outcome = plan_in_box(5.0, planning_time);
-      out.wide_box_plans += out.plans_tried - before;
-    }
-    out.plan_ms += msSince(p0);
-    // WholeBodyOption::planWithSampledBase rejects a plan that spins, see there.
-    if (outcome.ok && outcome.base_turn > std::abs(std::remainder(sample[2] - base[2], 2.0 * M_PI)) + M_PI) {
+    bool spun = false;
+    const auto outcome = plan_body(sample, solution, spun);
+    if (spun) {
       out.rejections["plan_spun"]++;
       continue;
     }
     if (outcome.ok) {
       out.result = "base_moved";
+      out.goal_from = "sampled";
       out.path = outcome;
       out.motion = candidate->motion;
       out.cost = candidate->cost;
@@ -1016,6 +1159,8 @@ int run(int argc, char ** argv)
   int collision_states = 2000;
   int wb_reseeds = 0;
   std::string wb_presets_arg = "default";
+  // The commander's whole_body_ik_solver default.
+  std::string wb_ik_arg = "full_body";
   double planning_time = 5.0;
   bool quick = false;
   std::string other_arms_arg = "home,standby";
@@ -1045,6 +1190,7 @@ int run(int argc, char ** argv)
     else if (arg == "--collision-states") collision_states = std::stoi(next());
     else if (arg == "--wb-reseeds") wb_reseeds = std::stoi(next());
     else if (arg == "--wb-presets") wb_presets_arg = next();
+    else if (arg == "--wb-ik") wb_ik_arg = next();
     else if (arg == "--planning-time") planning_time = std::stod(next());
     else if (arg == "--quick") quick = true;
     else if (arg == "--other-arms") other_arms_arg = next();
@@ -1099,6 +1245,17 @@ int run(int argc, char ** argv)
   if ((has("pose_plan") || has("ik_first")) && !has("ik")) {
     RCLCPP_WARN(
         node->get_logger(), "pose_plan and ik_first without the ik section plan only the launch tests' near arm target");
+  }
+  const auto wb_solvers = split(wb_ik_arg, ',');
+  if (wb_solvers.empty()) {
+    RCLCPP_FATAL(node->get_logger(), "--wb-ik takes full_body, sampled or both");
+    return 1;
+  }
+  for (const auto & solver : wb_solvers) {
+    if (solver != "full_body" && solver != "sampled") {
+      RCLCPP_FATAL(node->get_logger(), "--wb-ik takes full_body and sampled, not '%s'", solver.c_str());
+      return 1;
+    }
   }
 
   robot_model_loader::RobotModelLoader loader(node, robot_model_loader::RobotModelLoader::Options("robot_description"));
@@ -1164,6 +1321,18 @@ int run(int argc, char ** argv)
     }
   }
 
+  // The solver of whole_body_ik_solver full_body. The commander falls back to sampled when
+  // it cannot build this, so here that is fatal rather than a quiet copy of sampled.
+  std::unique_ptr<dls_ik::MoveItChain> chain;
+  if (has("whole_body") && std::find(wb_solvers.begin(), wb_solvers.end(), "full_body") != wb_solvers.end()) {
+    try {
+      chain = std::make_unique<dls_ik::MoveItChain>(model, body_group, tip);
+    } catch (const std::exception & ex) {
+      RCLCPP_FATAL(node->get_logger(), "--wb-ik full_body: %s", ex.what());
+      return 1;
+    }
+  }
+
   std::map<std::string, double> home_seed;
   {
     moveit::core::RobotState s(model);
@@ -1197,6 +1366,7 @@ int run(int argc, char ** argv)
          << ",\"ik_calls\":" << ik_calls << ",\"quick\":" << quick
          << ",\"pose_times\":" << quote(pose_times_arg) << ",\"ik_first_times\":" << quote(ik_first_times_arg)
          << ",\"pose_repeats\":" << pose_repeats << ",\"wb_presets\":" << quote(wb_presets_arg)
+         << ",\"wb_ik\":" << quote(wb_ik_arg)
          << ",\"finger_padding\":" << finger_padding << ",\"pad_links\":" << quote(pad_links_arg)
          << ",\"wb_clearances\":" << quote(wb_clearances_arg) << ",\"wb_attempts\":" << wb_attempts
          << ",\"wb_invalid_retries\":" << wb_invalid_retries
@@ -1613,13 +1783,15 @@ int run(int argc, char ** argv)
       }
       std::vector<int> reseed_passes = {0};
       if (wb_reseeds > 0) reseed_passes.push_back(wb_reseeds);
-      for (const auto & other : other_arms) for (const int reseeds : reseed_passes) for (const auto & preset : wb_presets) {
+      for (const auto & other : other_arms) for (const int reseeds : reseed_passes)
+      for (const auto & solver : wb_solvers) for (const auto & preset : wb_presets) {
         const auto current = homeState(model, {0.55, 0.0, 0.0}, other);
-        std::map<std::string, int> results;
-        std::vector<double> total_ms, ik_ms, plan_ms, base_xy, facing, camera, lift, arm_moved, rest;
+        std::map<std::string, int> results, goals_from;
+        std::vector<double> total_ms, ik_ms, plan_ms, base_xy, facing, camera, lift, arm_moved, rest, rest_max;
         int out_of_view = 0;
         std::printf(
-            "whole_body right arm %s, reseeds %d, preset %s\n", other.c_str(), reseeds, preset.name.c_str());
+            "whole_body right arm %s, reseeds %d, ik %s, preset %s\n", other.c_str(), reseeds, solver.c_str(),
+            preset.name.c_str());
         for (std::size_t index = 0; index < wb_targets.size(); ++index) {
           const auto & target = wb_targets[index];
           // Seeded per target, so every preset sees the same sampled base poses for it,
@@ -1628,8 +1800,9 @@ int run(int argc, char ** argv)
           std::mt19937 sampler_rng(static_cast<std::mt19937::result_type>(5 + index));
           const auto out = wholeBodyGoal(
               *pipeline, scene, current, toPose(target), body_group, arm_group, "left_arm", tip, shoulder,
-              preset, planning_time, reseeds, rng, sampler_rng);
+              preset, solver == "full_body" ? chain.get() : nullptr, planning_time, reseeds, rng, sampler_rng);
           results[out.result]++;
+          if (!out.goal_from.empty()) goals_from[out.goal_from]++;
           total_ms.push_back(out.total_ms);
           ik_ms.push_back(out.ik_ms);
           plan_ms.push_back(out.plan_ms);
@@ -1644,10 +1817,22 @@ int run(int argc, char ** argv)
             lift.push_back(m.lift);
             arm_moved.push_back(m.armTotal());
             rest.push_back(m.restTotal());
+            rest_max.push_back(p.rest_max);
+          }
+          std::ostringstream dls;
+          for (std::size_t k = 0; k < out.dls.size(); ++k) {
+            const auto & d = out.dls[k];
+            dls << (k == 0 ? "" : ",") << "{\"free\":" << quote(d.free) << ",\"seed\":" << quote(d.seed)
+                << ",\"reached\":" << d.ik.reached << ",\"iterations\":" << d.ik.iterations
+                << ",\"iterations_to_mm\":" << d.ik.iterations_to_mm << ",\"mm\":" << d.ik.position_error * 1000.0
+                << ",\"mrad\":" << d.ik.orientation_error * 1000.0 << ",\"from_rest\":" << d.from_rest
+                << ",\"ms\":" << d.ms << ",\"outcome\":" << quote(d.outcome) << "}";
           }
           json << (first_wb ? "" : ",") << "{\"other_arm\":" << quote(other) << ",\"reseeds\":" << reseeds
-               << ",\"preset\":" << quote(preset.name) << ",\"target\":" << quote(target.name)
-               << ",\"result\":" << quote(out.result) << ",\"total_ms\":" << out.total_ms << ",\"ik_ms\":" << out.ik_ms
+               << ",\"ik_solver\":" << quote(solver) << ",\"preset\":" << quote(preset.name)
+               << ",\"target\":" << quote(target.name) << ",\"result\":" << quote(out.result)
+               << ",\"goal_from\":" << quote(out.goal_from) << ",\"dls\":[" << dls.str() << "]"
+               << ",\"total_ms\":" << out.total_ms << ",\"ik_ms\":" << out.ik_ms
                << ",\"plan_ms\":" << out.plan_ms << ",\"ik_calls\":" << out.ik_calls
                << ",\"samples_tried\":" << out.samples_tried << ",\"samples_with_ik\":" << out.samples_with_ik
                << ",\"samples_on_limit\":" << out.samples_on_limit << ",\"samples_clear\":" << out.samples_clear
@@ -1658,15 +1843,16 @@ int run(int argc, char ** argv)
                << ",\"joint_straight\":" << p.joint_straight << ",\"joint_overshoot\":" << p.joint_overshoot
                << ",\"max_overshoot\":" << p.max_overshoot << ",\"max_overshoot_joint\":" << quote(p.max_overshoot_joint)
                << ",\"hand\":" << quote(p.hand) << ",\"hand_path\":" << p.hand_path
-               << ",\"hand_straight\":" << p.hand_straight << ",\"waypoints\":" << p.waypoints
+               << ",\"hand_straight\":" << p.hand_straight << ",\"rest_max\":" << p.rest_max
+               << ",\"waypoints\":" << p.waypoints
                << ",\"cost\":" << out.cost << ",\"base_xy\":" << m.base_xy << ",\"base_yaw\":" << m.base_yaw
                << ",\"facing\":" << m.facing << ",\"camera\":" << out.camera << ",\"lift\":" << m.lift << ",\"arm\":" << m.armTotal() << ",\"rest\":" << m.restTotal()
                << ",\"rejections\":" << mapJson(out.rejections) << "}";
           first_wb = false;
           std::printf(
-              "  %-22s %-12s %6.0f ms (ik %5.0f, plan %5.0f) ik calls %3d, samples %2d with ik %2d usable %2d",
-              target.name.c_str(), out.result.c_str(), out.total_ms, out.ik_ms, out.plan_ms, out.ik_calls,
-              out.samples_tried, out.samples_with_ik, out.samples_clear);
+              "  %-22s %-12s %-9s %6.0f ms (ik %5.0f, plan %5.0f) ik calls %3d, samples %2d with ik %2d usable %2d",
+              target.name.c_str(), out.result.c_str(), out.goal_from.c_str(), out.total_ms, out.ik_ms, out.plan_ms,
+              out.ik_calls, out.samples_tried, out.samples_with_ik, out.samples_clear);
           if (reached) {
             std::printf(
                 " | base %.2f m %.2f rad, facing %.2f rad, camera %.2f rad, lift %.3f m, arm %.2f rad, rest %.2f "
@@ -1674,23 +1860,32 @@ int run(int argc, char ** argv)
                 m.base_xy, m.base_yaw, m.facing, out.camera, m.lift, m.armTotal(), m.restTotal(), out.cost);
             std::printf(
                 "\n    path: base %.2f m (off line %.2f), turn %.2f rad, joints %.2f for %.2f straight, overshoot "
-                "%.2f (max %.2f %s), hand %.2f m for %.2f straight",
+                "%.2f (max %.2f %s), hand %.2f m for %.2f straight, rest at most %.2f rad",
                 p.base_travel, p.base_offline, p.base_turn, p.joint_path, p.joint_straight, p.joint_overshoot,
-                p.max_overshoot, p.max_overshoot_joint.c_str(), p.hand_path, p.hand_straight);
+                p.max_overshoot, p.max_overshoot_joint.c_str(), p.hand_path, p.hand_straight, p.rest_max);
+          }
+          for (const auto & d : out.dls) {
+            std::printf(
+                "\n    dls %-10s from %-7s %-7s %3d it (1 mm at %3d) %8.3f mm %8.3f mrad, rest %.2f rad, %5.1f ms -> %s",
+                d.free.c_str(), d.seed.c_str(), d.ik.reached ? "reached" : "missed", d.ik.iterations,
+                d.ik.iterations_to_mm, d.ik.position_error * 1000.0, d.ik.orientation_error * 1000.0, d.from_rest,
+                d.ms, d.outcome.c_str());
           }
           std::printf("\n");
         }
         const auto t = summarize(total_ms);
         std::string tally;
         for (const auto & [k, v] : results) tally += " " + k + "=" + std::to_string(v);
+        tally += " |";
+        for (const auto & [k, v] : goals_from) tally += " " + k + "=" + std::to_string(v);
         const auto mean = [](const std::vector<double> & v) {
           return v.empty() ? 0.0 : std::accumulate(v.begin(), v.end(), 0.0) / static_cast<double>(v.size());
         };
         std::printf(
             "  summary:%s | %.0f ms median, %.0f max | mean of reached goals: base %.2f m, facing %.2f rad, "
-            "camera %.2f rad (%d past %.2f), lift %.3f m, arm %.2f rad, rest %.2f rad\n",
+            "camera %.2f rad (%d past %.2f), lift %.3f m, arm %.2f rad, rest %.2f rad (at most %.2f on the path)\n",
             tally.c_str(), t.median, t.max, mean(base_xy), mean(facing), mean(camera), out_of_view,
-            kReportedViewAngle, mean(lift), mean(arm_moved), mean(rest));
+            kReportedViewAngle, mean(lift), mean(arm_moved), mean(rest), mean(rest_max));
       }
       json << "]";
     }

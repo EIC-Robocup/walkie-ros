@@ -72,6 +72,7 @@ def _make_nodes(context: LaunchContext):
         "--plan-trials", arg("plan_trials"),
         "--wb-reseeds", arg("wb_reseeds"),
         "--wb-presets", arg("wb_presets"),
+        "--wb-ik", arg("wb_ik"),
         "--planning-time", arg("planning_time"),
         "--attempt-goals", arg("attempt_goals"),
         "--attempt-counts", arg("attempt_counts"),
@@ -133,6 +134,12 @@ def generate_launch_description():
                 "weight, or seven separated by '/'), rest_state and candidates. Keys left out keep "
                 "the defaults of whole_body_goal::Weights, not those of commander.launch.py. Example: "
                 "'default;arm_first base_xy=2 arm=0.1 rest=0.2/0.2/0.2/0.2/0/0/0 facing=0.5'.",
+            ),
+            DeclareLaunchArgument(
+                "wb_ik",
+                default_value="full_body",
+                description="Values of the commander's whole_body_ik_solver to compare, separated "
+                "by ',': full_body (the DLS goal, then sampled base poses) and sampled.",
             ),
             DeclareLaunchArgument("planning_time", default_value="5.0"),
             DeclareLaunchArgument(
