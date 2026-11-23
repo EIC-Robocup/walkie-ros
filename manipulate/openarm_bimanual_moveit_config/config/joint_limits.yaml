@@ -186,5 +186,8 @@ joint_limits:
     has_velocity_limits: true
     max_velocity: 0.03   # 3 cm/s — matches hardware_max_cm_s in lift_homing_node.py
     has_acceleration_limits: true
-    max_acceleration: 0.02  # gentle ramp (0.02 m/s² → reaches 0.03 m/s in 1.5 s)
-    max_deceleration: -0.02
+    # 0.2 m/s² reaches 0.03 m/s in 0.15 s. Matches max_acceleration_cm_s2 (20.0)
+    # in lift_homing.launch.py: the real lift ignores MoveIt's timestamps and runs
+    # its own ramp, so the two must agree or the lift drifts off the planned path.
+    max_acceleration: 0.2
+    max_deceleration: -0.2
