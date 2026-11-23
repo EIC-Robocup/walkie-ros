@@ -354,7 +354,7 @@ defaults, and its default `lift_m_per_rad` of `0.0` does not work.
     | `abs_current_cap` | `4.0` | Absolute current (A) that aborts homing |
     | `control_frequency` | `100.0` | Control loop rate (Hz) |
     | `max_velocity_cm_s` | `5.0` | Soft velocity limit (cm/s) |
-    | `max_acceleration_cm_s2` | `2.0` | Acceleration limit (cm/s²) |
+    | `max_acceleration_cm_s2` | `20.0` | Acceleration limit (cm/s²). Must match `lift_joint` in `joint_limits.yaml` |
     | `homing_backoff_time_s` | `3.0` | Time to back away from the top before homing |
     | `hardware_max_cm_s` | `3.0` | Hard velocity ceiling (cm/s) |
     | `lift_m_per_rad` | `-0.00012406` | Signed ratio between motor angle and lift height. Calibrated on the robot. |
