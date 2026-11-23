@@ -107,14 +107,14 @@ public:
 
         // Velocity and acceleration scaling for the arm groups, as fractions of
         // the joint limits. The defaults come from joint_limits.yaml
-        // (robot_description_planning.default_*_scaling_factor, 0.5 and 0.3),
+        // (robot_description_planning.default_*_scaling_factor, 1.0 and 0.3),
         // which every commander launch file passes. Both are live parameters:
         // each goal applies them to its group for plan() (applyPlannerSettings),
         // and retimeWithSpeedScaling() reads them per goal for the TOTG re-timing.
         // The gripper groups are not scaled here.
         const double max_velocity_scaling = declareScalingParameter(
             "max_velocity_scaling_factor",
-            "robot_description_planning.default_velocity_scaling_factor", 0.5,
+            "robot_description_planning.default_velocity_scaling_factor", 1.0,
             "Maximum velocity scaling factor for the arm groups, in (0, 1]");
         const double max_acceleration_scaling = declareScalingParameter(
             "max_acceleration_scaling_factor",

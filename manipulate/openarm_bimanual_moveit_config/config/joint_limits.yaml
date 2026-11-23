@@ -17,9 +17,12 @@
 # Velocity / acceleration scaling applied to every planned trajectory.
 # At 0.1 (the MoveItSetupAssistant default), the effective acceleration is
 # only 10 % of the URDF limit, which makes even short moves take 10–30 s.
-# 0.5 / 0.3 are conservative but practical values; raise them once the
-# hardware behaviour at higher speeds has been validated.
-default_velocity_scaling_factor: 0.5
+# Velocity runs at 1.0: the arm joints' velocity limits sit far above what
+# their acceleration limit lets a move reach, so only the lift's 0.03 m/s cap
+# ever binds, and that is the lift's real hardware speed. Acceleration stays at
+# the conservative 0.3; raise it once the hardware behaviour at higher
+# accelerations has been validated.
+default_velocity_scaling_factor: 1.0
 default_acceleration_scaling_factor: 0.3
 
 # Specific joint properties can be changed with the keys [max_position, min_position, max_velocity, max_acceleration]
