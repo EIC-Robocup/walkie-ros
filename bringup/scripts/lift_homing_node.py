@@ -480,9 +480,10 @@ class TMotorBridgeNode(Node):
         # The lift is a single prismatic DOF with its own SW trapezoidal
         # profile, so following MoveIt's intermediate waypoints adds nothing:
         # the profile to the goal is the same monotonic ramp. Crucially, the
-        # waypoint time_from_start stamps are paced by MoveIt's planner velocity
-        # (lift max_velocity x scaling in joint_limits.yaml), which is slower
-        # than the hardware can actually move. Pacing to those deadlines made
+        # waypoint time_from_start stamps are paced by MoveIt's planner limits
+        # (lift max_velocity and max_acceleration x scaling in
+        # joint_limits.yaml), which are slower than the hardware can move
+        # whenever a scaling factor is below 1.0. Pacing to those deadlines made
         # execute() report success long after the lift had physically arrived.
         # Instead, command the final target once at hardware speed and return
         # as soon as the lift reaches it.

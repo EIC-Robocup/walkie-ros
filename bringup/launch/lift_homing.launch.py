@@ -52,9 +52,11 @@ def generate_launch_description():
         DeclareLaunchArgument("control_frequency", default_value="100.0"),
         DeclareLaunchArgument("max_velocity_cm_s", default_value="5.0"),
         # 20.0 cm/s² = 0.2 m/s², the node's own default. Matches lift_joint
-        # max_acceleration in joint_limits.yaml so the real lift ramps at the
-        # same rate MoveIt plans (and RViz animates). Change both together: a
-        # mismatch makes the real lift run ahead of or behind the planned path.
+        # max_acceleration in joint_limits.yaml, the rate whole-body plans use
+        # (and RViz animates). Arm-lift plans scale it by 0.3, so there the real
+        # lift runs a few millimetres ahead of the plan. Change both together:
+        # a larger mismatch makes the real lift run well ahead of or behind the
+        # planned path.
         DeclareLaunchArgument("max_acceleration_cm_s2", default_value="20.0"),
         DeclareLaunchArgument("homing_backoff_time_s", default_value="3.0"),
         DeclareLaunchArgument("hardware_max_cm_s", default_value="3.0",

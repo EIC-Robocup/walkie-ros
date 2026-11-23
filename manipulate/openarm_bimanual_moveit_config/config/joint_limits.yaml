@@ -17,10 +17,14 @@
 # Velocity / acceleration scaling applied to every planned trajectory.
 # At 0.1 (the MoveItSetupAssistant default), the effective acceleration is
 # only 10 % of the URDF limit, which makes even short moves take 10–30 s.
-# Velocity runs at 1.0: the arm joints' velocity limits sit far above what
-# their acceleration limit lets a move reach, so only the lift's 0.03 m/s cap
-# ever binds, and that is the lift's real hardware speed. Acceleration stays at
-# the conservative 0.3; raise it once the hardware behaviour at higher
+# Velocity runs at 1.0: the arm and finger joints' velocity limits sit far
+# above what their acceleration limits let a move reach, so in the arm groups
+# only the lift's 0.03 m/s cap ever binds, and that is the lift's real hardware
+# speed. The planar base limits (virtual_joint/*) do bind: a move_group client
+# that plans a whole_body_* group without setting its own scaling drives the
+# base at the full 0.12 m/s and 0.3 rad/s. The commander plans those groups at
+# 1.0 regardless (whole_body_velocity_scaling). Acceleration stays at the
+# conservative 0.3; raise it once the hardware behaviour at higher
 # accelerations has been validated.
 default_velocity_scaling_factor: 1.0
 default_acceleration_scaling_factor: 0.3
@@ -191,6 +195,9 @@ joint_limits:
     has_acceleration_limits: true
     # 0.2 m/s² reaches 0.03 m/s in 0.15 s. Matches max_acceleration_cm_s2 (20.0)
     # in lift_homing.launch.py: the real lift ignores MoveIt's timestamps and runs
-    # its own ramp, so the two must agree or the lift drifts off the planned path.
+    # its own ramp at that rate. whole_body_* plans (acceleration scaling 1.0)
+    # match it exactly. The arm-lift groups plan the lift at 0.2 x 0.3 =
+    # 0.06 m/s², so the real lift runs about 5 mm ahead of their plan and arrives
+    # 0.35 s early. Change this value and the launch argument together.
     max_acceleration: 0.2
     max_deceleration: -0.2

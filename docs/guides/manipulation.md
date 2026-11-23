@@ -232,26 +232,26 @@ Most parameters take effect live. The node reads `plan_only` and
 | `arm_planning_time` | `5.0` | Planning time of pose goals that OMPL plans directly, in seconds: both-arm groups, and the fallback of every shorter plan below. Arm plans use all of their planning time in practice, see [Planning time and attempts](#planning-time-and-attempts) |
 | `joint_goal_planning_time` | `1.0` | Planning time of the arm groups' named states, joint goals, and pose goals solved by IK first, in seconds. A named state or joint goal that fails plans again with `arm_planning_time`. A value at or above `arm_planning_time` turns the shorter plans off. Gripper groups keep 1 s |
 | `ik_first_enable` | `true` | For a pose goal to a single-arm group, solve IK first and plan to the joint solution, with the pose goal as the fallback |
-| `max_velocity_scaling_factor` | `0.5` from `config/joint_limits.yaml` | Velocity scaling for the arm groups, in (0, 1]. Applies to the next plan |
+| `max_velocity_scaling_factor` | `1.0` from `config/joint_limits.yaml` | Velocity scaling for the arm groups, in (0, 1]. Applies to the next plan |
 | `max_acceleration_scaling_factor` | `0.3` from `config/joint_limits.yaml` | Acceleration scaling for the arm groups, in (0, 1]. Applies to the next plan |
 | `plan_only` | `false` | Plan without executing. The plan is stored per group |
 | `execute_plan_group` | empty | Group whose stored plan `/execute_stored_plan` runs |
 | `gripper_speed` | `0.1` from the launch file (`1.0` in code) | Gripper ramp speed; `<= 0` disables the ramp |
 | `grasp_scene_action` | `none` | `grasp`, `place`, or `none`, see [Grippers](#grippers) |
 
-!!! warning "The arms no longer run at full speed"
-    The commander used to run every arm group at full speed (`1.0`) and ignore
-    `joint_limits.yaml`. It now starts with the file's
-    `default_velocity_scaling_factor` (0.5) and
-    `default_acceleration_scaling_factor` (0.3), so arm moves take about twice
-    as long, in simulation too. The node rejects a value outside (0, 1], and
-    refuses to start with one. Write `1.0`, not `1`: the parameters are
-    doubles and reject an integer.
+!!! warning "The arms run at reduced acceleration"
+    The commander starts with `joint_limits.yaml`'s
+    `default_velocity_scaling_factor` (1.0) and
+    `default_acceleration_scaling_factor` (0.3). The arm joints never reach
+    their velocity limits, so the 0.3 acceleration scaling is what slows arm
+    moves, in simulation too. Velocity scaling only affects the lift in the
+    arm-lift groups, whose 0.03 m/s limit is its hardware speed. The node
+    rejects a value outside (0, 1], and refuses to start with one. Write
+    `1.0`, not `1`: the parameters are doubles and reject an integer.
 
-    For full speed in one session:
+    For full acceleration in one session:
 
     ```bash
-    pixi run ros2 param set /bimanual_commander max_velocity_scaling_factor 1.0
     pixi run ros2 param set /bimanual_commander max_acceleration_scaling_factor 1.0
     ```
 
@@ -1852,7 +1852,7 @@ Named states, for `go_to_home` and for the MoveIt RViz panel:
     lift moves that are still in progress.
 
     Velocity and acceleration scaling defaults are in
-    `config/joint_limits.yaml` (0.5 and 0.3). The commander reads them at
+    `config/joint_limits.yaml` (1.0 and 0.3). The commander reads them at
     startup into `max_velocity_scaling_factor` and
     `max_acceleration_scaling_factor`, see
     [Change commander parameters](#change-commander-parameters). Lower scaling
@@ -2095,7 +2095,7 @@ goal states by IK from random seeds, and many of those solutions put the lift be
     poses in front of it, to an IK solution found beforehand, so these plans skip
     the IK goal sampling of a pose goal. The 4-attempt rows repeat each goal three
     times. The motion is the duration of the timed trajectory at full speed
-    (velocity and acceleration scaling 1.0). The commander's defaults, 0.5 and 0.3,
+    (velocity and acceleration scaling 1.0). The commander's defaults, 1.0 and 0.3,
     make the real motions longer. "Failed validation" counts plans that MoveIt
     rejected after planning, explained below.
 
