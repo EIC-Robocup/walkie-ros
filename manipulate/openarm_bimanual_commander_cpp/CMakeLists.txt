@@ -186,6 +186,12 @@ if(BUILD_TESTING)
   ament_add_gtest(test_whole_body_goal test/test_whole_body_goal.cpp)
   ament_add_gtest(test_collision_matrix_edit test/test_collision_matrix_edit.cpp)
   ament_target_dependencies(test_collision_matrix_edit moveit_core moveit_msgs)
+  find_package(Eigen3 REQUIRED)
+  ament_add_gtest(test_dls_ik test/test_dls_ik.cpp)
+  target_link_libraries(test_dls_ik Eigen3::Eigen)
+  ament_add_gtest(test_dls_ik_moveit test/test_dls_ik_moveit.cpp)
+  ament_target_dependencies(test_dls_ik_moveit moveit_core geometry_msgs)
+  target_link_libraries(test_dls_ik_moveit moveit_core::moveit_test_utils)
 
   find_package(ros_testing REQUIRED)
   # The real move_group and commander against stub controllers. They need a running
