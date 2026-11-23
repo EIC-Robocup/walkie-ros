@@ -151,7 +151,7 @@ failed to load`, the environment is older than `pixi.lock`: run
 `pixi install`.
 
 The whole-body groups `whole_body_left` and `whole_body_right` show a marker at the
-base and none at the hand, because no IK solver covers the planar base joint. To
+base and none at the hand, because no MoveIt IK plugin covers the planar base joint. To
 give one of them a hand target, use the
 [hand target](#drag-a-hand-target-in-rviz) instead.
 
@@ -679,8 +679,9 @@ hand.
 
 The entry sends a `/go_to_pose_quat` goal with `group_name: whole_body_left` or
 `whole_body_right` in `map`, so it runs every step of a whole-body goal: the arm
-alone first, then base poses ranked as set in
-[Tune whole-body goals](#tune-whole-body-goals). **Snap to left hand** and **Snap to
+alone first, then the full-body IK goal under the default solver, and sampled base
+poses ranked as set in [Tune whole-body goals](#tune-whole-body-goals) on fallback
+or with `whole_body_ik_solver` `sampled`. **Snap to left hand** and **Snap to
 right hand** move the box onto that hand. **Cancel goal** cancels the running goal,
 also one the commander has not accepted yet. A second **Reach** while a goal runs is
 refused by the marker. If the commander exits or restarts during a goal, the text says
@@ -755,7 +756,7 @@ that, see the warning below.
     base facing the table and the column 0.08 m from its edge, IK reached none of
     18 targets with the gripper's lowest point 3 cm above the table with the idle
     arm at `home`, and 13 with it at `standby`, allowing up to 16 IK calls per
-    target. A whole-body goal samples other base poses, some of which turn the
+    target. On the sampled path, a whole-body goal tries other base poses, some of which turn the
     hanging arm aside. From a start 1 m before the table, on the octomap, 13 of 18 targets on the
     far half of the table planned with the idle arm at `home` and 15 with `standby`,
     and the `standby` goals planned faster (median 0.8 s instead of 1.1 s, failed
@@ -846,9 +847,22 @@ allowance.
 
 ### Tune whole-body goals { #tune-whole-body-goals }
 
-When the arm cannot reach from where the robot stands, the commander samples base
-poses around the target and solves IK at each. It scores every usable one by how far
-it moves each part from the current state, and plans to the cheapest first:
+By default (`whole_body_ik_solver` `full_body`), when the arm cannot reach from where
+the robot stands, the commander first solves for one full-body joint state (base,
+lift, and arm) with damped least squares. The weights (`whole_body_weight_*`) and
+`whole_body_candidates` play no part in that goal; only `whole_body_rest_state` and
+`whole_body_max_view_angle` do.
+
+To use the sampled path directly, set `whole_body_ik_solver` to `sampled`:
+
+```bash
+pixi run ros2 param set /bimanual_commander whole_body_ik_solver sampled
+```
+
+The sampled path also runs as the fallback when the full-body IK goal fails. On the
+sampled path, the commander samples base poses around the target and solves TRAC-IK at
+each. It scores every usable one by how far it moves each part from the current state,
+and plans to the cheapest first:
 
 ```text
 cost = base_xy × base travel (m) + base_yaw × base turn (rad)
@@ -868,7 +882,8 @@ The node's defaults weigh base travel and, at 0.3, the arm's distance from
 stands near the target, and goal postures stay near `rest_pose` where a little more
 base travel allows it.
 
-`commander.launch.py` changes five of them, and sets a view limit:
+`commander.launch.py` changes five of the sampled-path weights, and sets a view limit
+that applies to both paths:
 
 | Parameter | `commander.launch.py` | Effect |
 | --- | --- | --- |
@@ -877,7 +892,7 @@ base travel allows it.
 | `whole_body_weight_facing` | 0.5 | The robot turns toward the target |
 | `whole_body_weight_arm_joints` | `[0.5, 0.5, 0.3, 0.15, 0.15, 0.1, 0.1]` | The shoulder and elbow move less than the wrist |
 | `whole_body_weight_rest` | `[0.7, 0.7, 0.5, 0.3, 0.1, 0.1, 0.1]` | The shoulder and elbow end near `whole_body_rest_state`, the wrist turns freely |
-| `whole_body_max_view_angle` | 0.61 | Base poses that keep the target within 35° of the head camera's axis come first, see [Keep the target in view](#keep-the-target-in-view) |
+| `whole_body_max_view_angle` | 0.61 | Rejects a full-body IK goal past 35° of the head camera's axis, and tries sampled base poses within 35° first, see [Keep the target in view](#keep-the-target-in-view) |
 
 Against the launch file's weights before 2026-11-22, the target ended about 17° off
 the robot's heading instead of 47° to 49°, and about 21° off the head camera's axis.
@@ -913,11 +928,14 @@ decimal point: the weights are doubles and reject integers, and `ros2 param set`
 `[0.3, 0.0]` as an array of doubles but `[0.3, 0]` as an array of strings. The commander
 also rejects a negative or infinite weight, an array without seven values, a
 `whole_body_candidates` below 1, a `whole_body_max_view_angle` of 0 or less, an empty
-`whole_body_view_frame`, and a rest state that `left_arm_lift` or `right_arm_lift` lacks (`pre-place` exists for the left
+`whole_body_view_frame`, a `whole_body_ik_solver` other than `full_body` or `sampled`,
+and a rest state that `left_arm_lift` or `right_arm_lift` lacks (`pre-place` exists for the left
 arm only). To change a default, add the value to the commander's `parameters` in
 `commander.launch.py`.
 
-The commander logs the choice of every goal that moves the base:
+A full-body IK goal that moves the base logs `Whole-body goal on <group>: full-body IK
+from <seed>, base travel <length> m`. On the sampled path, the commander logs the
+chosen candidate:
 
 ```text
 Whole-body goal on whole_body_right: candidate 1 of 1 usable, cost 4.298 (base 1.043 m 0.193 rad, facing 0.202 rad off the target, 0.445 rad off the camera's axis, lift 0.092 m, arm 5.977 rad, 6.002 rad from rest state 'rest_pose')
@@ -941,9 +959,9 @@ where it started from `home` left the arm 7.2 rad from `home`. The rest weight i
 keeps goal postures near `whole_body_rest_state`.
 
 !!! warning "Weights cost planning time"
-    The commander solves IK at the sampled poses in order of base cost: base travel,
-    base turn, and facing, which depend on the base pose alone. When only
-    `whole_body_weight_base_xy`, `whole_body_weight_base_yaw`, and
+    On the sampled path, the commander solves IK at the sampled poses in order of base
+    cost: base travel, base turn, and facing, which depend on the base pose alone. When
+    only `whole_body_weight_base_xy`, `whole_body_weight_base_yaw`, and
     `whole_body_weight_facing` are set, the first usable pose is the cheapest, and the
     search stops there. A weight on the lift, the
     arm joints, or the rest posture can make a later pose cheaper, so the commander
@@ -959,32 +977,41 @@ keeps goal postures near `whole_body_rest_state`.
     `whole_body_weight_rest`, `whole_body_weight_arm_joints` and
     `whole_body_weight_lift` all 0.0.
 
-Weights only rank base poses. A goal the arm reaches from where the robot stands
-never moves the base, whatever the weights. For such a goal within 0.05 m of the hand's
-height, the commander first solves IK with the lift held at its current height, and
-lets the lift move only when that fails. The IK solver counts a metre of lift like a
-radian of a joint, so with the lift free it often lowered the lift to turn the hand in
-place. A goal further above or below the hand solves with the lift free first. Held,
-the arm alone makes up the height by folding the elbow under the hand: in the Chula
-simulation, a side grasp's pre-grasp 0.39 m above the hand left the forearm at the
-table top's height, and the straight approach stopped where the forearm met the table.
-Use an arm group when the base must not move, see [Keep the base still](#keep-the-base-still).
+Weights only rank sampled base poses. A goal the arm reaches from where the robot
+stands never moves the base, whatever the weights. For such a goal within 0.05 m of
+the hand's height, the commander first solves IK with the lift held at its current
+height, and lets the lift move only when that fails. TRAC-IK counts a metre of lift
+like a radian of a joint, so with the lift free it often lowered the lift to turn the
+hand in place. A goal further above or below the hand solves with the lift free first.
+Held, the arm alone makes up the height by folding the elbow under the hand: in the
+Chula simulation, a side grasp's pre-grasp 0.39 m above the hand left the forearm at
+the table top's height, and the straight approach stopped where the forearm met the
+table. Use an arm group when the base must not move, see
+[Keep the base still](#keep-the-base-still).
 
 #### Keep the target in view { #keep-the-target-in-view }
 
-The facing weight ranks base poses only among those sampled, and the sampler's first
-tier turns the body up to 1 rad away from the target on the arm's side, see
-[How a whole-body goal runs](#whole-body-parameters). So a weight alone often leaves
-the target outside the head camera's view after the reach. `whole_body_max_view_angle`
-is a limit instead of a weight. Before it solves IK, the commander samples two more
-tiers of base poses, keeps only those that leave the target within that angle of the
-head camera's axis, and tries them first, together with any pose of the other two tiers
-that happens to be in view. The head tilts but does not pan, so the axis
-points along the base's heading. The angle is measured from `whole_body_view_frame`,
+`whole_body_max_view_angle` limits how far off the head camera's axis the target may
+sit at the goal. The head tilts but does not pan, so the axis points along the base's
+heading. The angle is measured from `whole_body_view_frame`,
 `zed_head_left_camera_frame` by default, about 0.28 m ahead of the base centre: from
 there a target close beside the robot is further off the axis than from the base
-centre. The ZED's horizontal half field of view is about 55°, so `commander.launch.py`'s
-0.61 rad (35°) leaves room for the hand and the object around the target.
+centre. The ZED's horizontal half field of view is about 55°, so
+`commander.launch.py`'s 0.61 rad (35°) leaves room for the hand and the object around
+the target.
+
+On the `full_body` path, the view limit is a hard check on the full-body IK goal. If
+a solution leaves the target past `whole_body_max_view_angle`, the commander does not
+plan to it and falls back to the sampled path if neither seed passes.
+
+On the sampled path, the facing weight ranks base poses only among those sampled, and
+the sampler's first tier turns the body up to 1 rad away from the target on the arm's
+side, see [How a whole-body goal runs](#whole-body-parameters). So a weight alone
+often leaves the target outside the head camera's view after the reach. With
+`whole_body_max_view_angle` set, before it solves IK, the commander samples two more
+tiers of base poses, keeps only those that leave the target within that angle of the
+head camera's axis, and tries them first, together with any pose of the other two
+tiers that happens to be in view.
 
 A goal that no pose in view reaches gets the two tiers of base poses it got without the
 limit. The poses in view get five plans and the others five more, so failed plans in
@@ -996,15 +1023,15 @@ target. A goal the arm reaches without moving the base is never checked:
 Whole-body goal on whole_body_left ends 1.032 rad off zed_head_left_camera_frame's axis, past whole_body_max_view_angle 0.610: no base pose in view reached it
 ```
 
-A goal whose view frame has no transform in `base_footprint` samples without the limit,
-and the commander logs `Sampling base poses without whole_body_max_view_angle`.
+A goal whose view frame has no transform in `base_footprint` plans without the limit,
+and the commander logs `Planning without whole_body_max_view_angle`.
 
-IK at each pose starts from `whole_body_rest_state`, and that start decides how many
-poses in view get a solution. In the commander's launch test, for the hand pointing
-forward 1.75 m ahead and 1.05 m up, 1 to 3 of about 80 poses in view had a usable
-solution from `rest_pose`, and none from `standby`, so those goals often fell back.
-From `home`, the same goal ended in view in 10 of 10 runs. Table-height goals in the
-benchmark below reached in view from `rest_pose`.
+On the sampled path, IK at each pose starts from `whole_body_rest_state`, and that
+start decides how many poses in view get a solution. In the commander's launch test,
+for the hand pointing forward 1.75 m ahead and 1.05 m up, 1 to 3 of about 80 poses in
+view had a usable solution from `rest_pose`, and none from `standby`, so those goals
+often fell back. From `home`, the same goal ended in view in 10 of 10 runs.
+Table-height goals in the benchmark below reached in view from `rest_pose`.
 
 Any value from π up turns the limit off, live. The node's default is π:
 
@@ -1013,20 +1040,22 @@ pixi run ros2 param set /bimanual_commander whole_body_max_view_angle 4.0
 pixi run ros2 param set /bimanual_commander whole_body_max_view_angle 0.61
 ```
 
-Without the limit, the commander samples the same base poses as before the limit
-existed. With it, the fallback poses are drawn from the same ranges but are not the same
-poses, because the poses in view use up random draws first.
+On the sampled path, without the limit, the commander samples the same base poses as
+before the limit existed. With it, the fallback poses are drawn from the same ranges
+but are not the same poses, because the poses in view use up random draws first.
 
 #### Compare weights in the benchmark
 
-The planning benchmark plans the same whole-body goals once per preset. A goal gets the
-same sampled base poses in every preset without `view`, so the differences between
-those come from the weights and the rest state alone. A preset with `view` samples the
-poses in view first, and its other poses differ too. It needs no simulator:
+The planning benchmark plans the same whole-body goals once per preset. Pass
+`wb_ik:=sampled` to compare weights, because `wb_ik` defaults to `full_body`, where
+the weights apply only on fallback. A goal gets the same sampled base poses in every
+preset without `view`, so the differences between those come from the weights and the
+rest state alone. A preset with `view` samples the poses in view first, and its other
+poses differ too. It needs no simulator:
 
 ```bash
 pixi run ros2 launch openarm_bimanual_moveit_config run_planning_benchmark.launch.py \
-  scenes:=boxes sections:=whole_body output_json:=/tmp/weights.json \
+  scenes:=boxes sections:=whole_body wb_ik:=sampled output_json:=/tmp/weights.json \
   "wb_presets:=default;base_only rest=0;yaw base_yaw=0.3;hands_up rest_state=hands_up"
 ```
 
@@ -1331,23 +1360,27 @@ take effect on the next goal. `base_mode` is read once, at startup.
 | --- | --- | --- |
 | `base_mode` | `fixed` | `fixed`, `map`, or `whole_body`, see [Choose the base model](#choose-the-base-model) |
 | `whole_body_planner_id` | `RRTConnectWholeBody` | OMPL planner of a whole-body goal, and of its arm-only first try. `RRTConnectWholeBody` is RRTConnect with a `range` of 2.0, see [Kinematics, planners, and controllers](#kinematics-planners-and-controllers). The `whole_body_*` groups list it, `RRTConnect`, `RRTstar`, `AITstar`, and `EITstar`, and so do `left_arm_lift` and `right_arm_lift`, where the arm-only try plans. Names are case-sensitive: for a name a group does not list, such as `RRTconnect`, MoveIt logs a warning and plans with the group's default. The last three use the whole planning time even after they find a path, so lower `whole_body_planning_time` when you pick one. |
-| `whole_body_planning_time` | `5.0` | Planning time per sampled base pose, in seconds. The first 2 s at most go to the small box, see below. |
+| `whole_body_planning_time` | `5.0` | Planning time per plan (the arm-only try, a full-body IK goal, or a sampled base pose), in seconds. For a plan that moves the base, the first 2 s at most go to the small box, see below. |
 | `whole_body_velocity_scaling` | `1.0` | Velocity scaling of a plan that moves the base, in (0, 1] |
 | `whole_body_acceleration_scaling` | `1.0` | Acceleration scaling of a plan that moves the base, in (0, 1] |
 | `whole_body_goal_joint_tolerance` | `0.001` | Joint tolerance of the goal |
 | `whole_body_execution_margin` | `15.0` | Seconds added to 1.5 times the planned duration for the execution deadline, on the node's clock |
-| `whole_body_rest_state` | `rest_pose` | Named state of both `left_arm_lift` and `right_arm_lift`: the IK seed, and the posture `whole_body_weight_rest` pulls toward. Its lift value is ignored. |
+| `whole_body_rest_state` | `rest_pose` | Named state of both `left_arm_lift` and `right_arm_lift`: an IK seed, the arm posture that `full_body` DLS pulls toward in its null space, and the posture `whole_body_weight_rest` scores against on the sampled path. Its lift value is ignored. |
 | `whole_body_weight_base_xy` | `1.0` | Cost per meter of base travel, in a straight line. `commander.launch.py` sets `0.2`. |
 | `whole_body_weight_base_yaw` | `0.0` | Cost per radian of base turn |
 | `whole_body_weight_facing` | `0.0` | Cost per radian between the base's heading at the goal and its direction to the target. `commander.launch.py` sets `0.5`. |
 | `whole_body_weight_lift` | `0.0` | Cost per meter of lift travel. `commander.launch.py` sets `2.0`. |
 | `whole_body_weight_arm_joints` | seven `0.0` | Cost per radian of each joint of the reaching arm, joint1 to joint7. `commander.launch.py` sets `[0.5, 0.5, 0.3, 0.15, 0.15, 0.1, 0.1]`. |
 | `whole_body_weight_rest` | `0.3` | Cost per radian between the goal's arm joints and `whole_body_rest_state`: one weight for all seven joints, or seven. `commander.launch.py` sets `[0.7, 0.7, 0.5, 0.3, 0.1, 0.1, 0.1]`. |
-| `whole_body_candidates` | `8` | Most usable base poses the search holds and compares before it plans the cheapest. More can find a cheaper pose, for more IK calls. |
-| `whole_body_max_view_angle` | π, off | Most angle in radians between the head camera's axis and the target at the base poses sampled first. π or more turns the limit off. `commander.launch.py` sets `0.61`. |
+| `whole_body_candidates` | `8` | Most usable sampled base poses the search holds and compares before it plans the cheapest. Sampled path only. More can find a cheaper pose, for more IK calls. |
+| `whole_body_max_view_angle` | π, off | Most angle in radians between the head camera's axis and the target: a hard check on a `full_body` DLS goal, and the filter for the base poses sampled first on the sampled path. π or more turns the limit off. `commander.launch.py` sets `0.61`. |
 | `whole_body_view_frame` | `zed_head_left_camera_frame` | Frame the view angle is measured from. Its position in `base_footprint` is looked up when a goal starts. |
+| `whole_body_ik_solver` | `full_body` | `full_body` runs DLS before TRAC-IK in the arm-only try and solves for one full-body goal state with DLS (falling back to sampled base poses on failure). `sampled` uses TRAC-IK and sampled base poses only. |
 
-The last ten are explained in [Tune whole-body goals](#tune-whole-body-goals).
+The last eleven parameters are read per goal and explained in
+[Tune whole-body goals](#tune-whole-body-goals) and below. The six
+`whole_body_weight_*` parameters and `whole_body_candidates` rank sampled base poses
+only and play no part in a `full_body` DLS goal.
 
 A goal the arm reaches alone uses the arm groups' `max_velocity_scaling_factor`
 and `max_acceleration_scaling_factor`. The base limits are `virtual_joint/*` in
@@ -1359,40 +1392,72 @@ and `max_acceleration_scaling_factor`. The base limits are `virtual_joint/*` in
        [refusals](#why-a-goal-is-refused).
     2. It freezes the goal in `map`, so a goal in `base_footprint` does not move along
        with the base.
-    3. It solves IK with the base where it is, seeded from the current state and from
-       `whole_body_rest_state`, with the lift held at its height and with the lift
-       free. The held calls come first for a goal within 0.05 m of the hand's height,
-       and last for any other. If that works and the goal has clearance, the matching
+    3. It tries the arm alone with the base where it is. Under `whole_body_ik_solver`
+       `full_body`, the commander uses the DLS solver only when the model frame is `map`,
+       the solver can model the group's chain, and `/joint_states` has reported every
+       joint of the chain; otherwise it logs a warning and takes the `sampled` path for
+       the goal. It tries the lift held at its height and the lift free: held first for
+       a goal within 0.05 m of the hand's height, and free first for any other. In each
+       lift mode, `full_body` runs the DLS solver first (from the current posture and
+       from `whole_body_rest_state`, rejecting a solution within 0.01 rad of an arm
+       joint limit) and then TRAC-IK; `sampled` runs TRAC-IK only (two calls with the
+       lift held and four with the lift free, alternating the current state and
+       `whole_body_rest_state`). TRAC-IK stays under `full_body` because the DLS solver
+       keeps arm joints 0.03 rad inside their limits, and some goals the arm can reach
+       need an arm joint on its stop. If a solution has clearance, the matching
        `*_arm_lift` group plans and runs it. The status says `base fixed`. The weights
        play no part here.
-    4. Otherwise it samples base poses that put the arm's shoulder behind the hand, and
-       solves IK at each, seeded from `whole_body_rest_state`. It ranks the usable ones
-       by the cost in [Tune whole-body goals](#tune-whole-body-goals), and plans to up to
-       five, cheapest first. With a view limit, the poses in view get five plans and the
-       others five more.
-    5. Each plan first runs in a small box, 0.3 m around the start and the end of the
-       move, for at most 2 s. Only if it finds no path there does it run in a 5 m box.
-       RRTConnect samples the base uniformly in the box, and path simplification does
-       not always remove a waypoint far off the straight line. A 5 m box alone gave
-       2.18 m of travel for a 1.02 m displacement. A plan that fails MoveIt's final
-       validation (`INVALID_MOTION_PLAN`) did find a path, so it is planned again in the
-       same box, up to two more times, and the box does not grow. In the planning
-       benchmark, growing the box after a failed validation caused every base path more
-       than 0.25 m off the straight line. Every plan of a whole-body goal, the arm-only
-       try of step 3 too, runs 4 planning attempts in parallel and retries a failed
-       validation this way.
-    6. It runs the gate's Nav2 check again and compares the base with where it was at
+    4. If step 3 gave no plan and the goal is on the `full_body` path, the commander
+       solves for one joint state of the base, lift, and arm together with the DLS
+       solver. It solves from the current posture, then from `whole_body_rest_state`
+       unless both end in the same state. A solution that misses the goal, leaves an arm
+       joint within 0.01 rad of a limit, lacks clearance, or puts the target past
+       `whole_body_max_view_angle` is not planned to. Otherwise the whole-body group
+       plans to that state using the box and retry rules of step 6. The weights
+       (`whole_body_weight_*`) and `whole_body_candidates` play no part here. If neither
+       seed gives a usable plan, the commander logs `No usable full-body IK goal (...)`
+       with the reasons and falls back to step 5.
+    5. If `whole_body_ik_solver` is `sampled`, or if step 4 fell back or could not run,
+       the commander samples base poses that put the arm's shoulder behind the hand, and
+       solves TRAC-IK at each, seeded from `whole_body_rest_state`. It ranks the usable
+       ones by the cost in [Tune whole-body goals](#tune-whole-body-goals), and plans to
+       up to five, cheapest first. With a view limit, the poses in view get five plans
+       and the others five more.
+    6. Each plan of step 4 or step 5 first runs in a small box, 0.3 m around the start
+       and the end of the move, for at most 2 s. Only if it finds no path there does it
+       run in a 5 m box. RRTConnect samples the base uniformly in the box, and path
+       simplification does not always remove a waypoint far off the straight line. A 5 m
+       box alone gave 2.18 m of travel for a 1.02 m displacement. A plan that fails
+       MoveIt's final validation (`INVALID_MOTION_PLAN`) did find a path, so it is
+       planned again in the same box, up to two more times, and the box does not grow.
+       In the planning benchmark, growing the box after a failed validation caused every
+       base path more than 0.25 m off the straight line. Every plan of a whole-body goal,
+       the arm-only try of step 3 too, runs 4 planning attempts in parallel and retries a
+       failed validation this way.
+    7. It runs the gate's Nav2 check again and compares the base with where it was at
        step 3, because planning takes seconds and the first check is old by then.
-    7. It reports the motion on its heartbeat at once and sends the plan 50 ms later, so
+    8. It reports the motion on its heartbeat at once and sends the plan 50 ms later, so
        the base follower knows of the motion before `move_group` starts it.
-    8. `move_group` runs the plan on `base_controller` and on the arm and lift
+    9. `move_group` runs the plan on `base_controller` and on the arm and lift
        controllers together. The commander watches for a canceled goal, an aborted
        controller goal, a Nav2 goal, and the deadline. On any of them it sends a stop
        every 500 ms until `move_group` ends the motion.
 
     `move_group` waits for the results of its controllers one at a time, in name order.
-    Without the watch in step 8, an arm that aborts while the base is still running goes
+    Without the watch in step 9, an arm that aborts while the base is still running goes
     unnoticed until the base finishes.
+
+    The DLS solver iteratively solves for one joint state reaching the hand target across
+    the free joints (arm alone, arm and lift, or base, lift, and arm), with joint
+    damping, steeper damping inside the outer 15% of each joint's range, and a 0.03 rad
+    margin inside arm joint limits. In the null space of the hand task, it holds the base
+    position and the lift near where they stand, pulls the base heading toward the
+    bearing of the target (unless the target is within 0.3 m of the base centre, where
+    the heading stays where it is), and pulls the arm toward `whole_body_rest_state`.
+    Because it does not check collisions while iterating, a solution can collide, end
+    within 0.01 rad of an arm limit, put the target past `whole_body_max_view_angle`,
+    miss the goal tolerances, or fail planning; any of those falls back to sampled base
+    poses.
 
     The sampled poses come in two tiers of 40. The first keeps to where IK finds usable
     goals for a hand pointing forward at about 1 m: shoulder 0.3 to 0.6 m behind the
@@ -1733,9 +1798,11 @@ Named states, for `go_to_home` and for the MoveIt RViz panel:
     The `whole_body_*` groups use the same value. Their default is
     RRTConnectWholeBody, and they also list RRTConnect and the optimizing
     planners RRTstar, AITstar, and EITstar, which the commander's
-    `whole_body_planner_id` selects. They have no IK solver of their own: the
-    commander solves IK on the `*_arm_lift` group with the base held at a sampled
-    pose.
+    `whole_body_planner_id` selects. They have no MoveIt kinematics plugin of their
+    own: with `whole_body_ik_solver` `full_body` (the default), the commander solves
+    for the whole body with its damped least squares solver, and falls back to
+    solving TRAC-IK on `*_arm_lift` at sampled base poses (`sampled` uses the
+    sampled path directly).
 
     RRTConnectWholeBody is RRTConnect with `range: 2.0`, the longest step of one
     tree extension in the group's joint-space distance. With `range: 0.0`, OMPL
@@ -1881,6 +1948,9 @@ pixi run ros2 launch openarm_bimanual_moveit_config run_planning_benchmark.launc
 # Whole-body goals near the far edge of the table
 pixi run ros2 launch openarm_bimanual_moveit_config run_planning_benchmark.launch.py \
   scenes:=octomap:0.03 sections:=whole_body target_xs:=1.90,2.05,2.15
+# Compare full-body DLS IK against sampled base poses
+pixi run ros2 launch openarm_bimanual_moveit_config run_planning_benchmark.launch.py \
+  scenes:=boxes sections:=whole_body wb_ik:=full_body,sampled output_json:=/tmp/wb_ik.json
 # Pose goals with three planning times
 pixi run ros2 launch openarm_bimanual_moveit_config run_planning_benchmark.launch.py \
   quick:=true scenes:=empty sections:=ik,pose_plan pose_times:=1.5,3,5 pose_repeats:=6
@@ -1931,7 +2001,20 @@ file; the results are complete.
     | `segment_fraction` | from `ompl_planning.yaml` | `longest_valid_segment_fraction` of every group |
     | `totg_path_tolerance` | MoveIt's 0.1 | Corner blend tolerance of the time parameterization |
     | `wb_reseeds` | `0` | Second whole-body pass that retries failed IK calls with random seeds |
-    | `wb_presets` | `default` | Weight presets of the `whole_body` section, each planned from the same samples, see [Compare weights in the benchmark](#compare-weights-in-the-benchmark) |
+    | `wb_presets` | `default` | Weight presets of the `whole_body` section, each planned from the same samples (pair with `wb_ik:=sampled` to compare weights), see [Compare weights in the benchmark](#compare-weights-in-the-benchmark) |
+    | `wb_ik` (`--wb-ik`) | `full_body` | Comma-separated values of `whole_body_ik_solver` for the `whole_body` section: `full_body`, `sampled`, or `full_body,sampled`. Any other value stops the benchmark. |
+
+    In the JSON output, `config.wb_ik` records the `--wb-ik` argument string. Each record
+    in a scene's `whole_body` array includes `ik_solver` (`full_body` or `sampled`),
+    `goal_from` (`arm_dls` or `arm_trac` for `arm_only`, `full_body` or `sampled` for
+    `base_moved`, or empty when no plan succeeded), and `dls`, an array of per-solve DLS
+    records in the order they ran (empty for `sampled`). Each `dls` entry holds `free`
+    (`arm`, `arm_lift`, or `whole_body`), `seed` (`current` or `rest`), `reached`,
+    `iterations`, `iterations_to_mm` (`-1` if the hand never came within 1 mm), `mm`,
+    `mrad`, `from_rest` (sum of arm joint distances from the rest state, in rad), `ms`,
+    and `outcome` (`planned`, `plan_failed`, `plan_spun`, `missed`, `on_limit`,
+    `clearance`, `view`, or `duplicate`). `ik_calls` and
+    `ik_ms` include the DLS solves alongside TRAC-IK calls.
 
 ### Planning time and attempts
 
@@ -2078,7 +2161,7 @@ goal states by IK from random seeds, and many of those solutions put the lift be
     in a run without the finger padding. MoveIt warns that this tolerance is not
     supported for a group that mixes revolute joints with the prismatic lift.
     Whole-body goals plan to the same goal up to twice more after such a failure,
-    and then sample another base pose.
+    and then move on to the next seed or sampled base pose.
 
 ## Known issues
 
