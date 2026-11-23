@@ -138,6 +138,21 @@ inline double facingError(const BasePose & base, const Position & target)
     return viewAngle(base, {0.0, 0.0}, target);
 }
 
+// The full-body IK leaves the base's heading alone for a target nearer the base's centre
+// than this, in metres. There the bearing swings with every centimetre the base moves, and
+// at the centre it has no value.
+inline constexpr double kMinBearingDistance = 0.3;
+
+// The heading the full-body IK draws the base toward: its bearing to the target, or none
+// for a target within kMinBearingDistance of the base.
+inline std::optional<double> headingToward(const BasePose & base, const Position & target)
+{
+    const double dx = target[0] - base[0];
+    const double dy = target[1] - base[1];
+    if (std::hypot(dx, dy) < kMinBearingDistance) return std::nullopt;
+    return std::atan2(dy, dx);
+}
+
 // A limit on viewAngle for sampled base poses: the head camera's position in
 // base_footprint, and the largest angle in radians.
 struct ViewLimit

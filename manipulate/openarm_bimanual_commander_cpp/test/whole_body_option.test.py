@@ -70,21 +70,48 @@ class TestWholeBodyOption(unittest.TestCase):
     def record_log(self):
         """The commander's whole-body log lines from now until the test ends."""
         lines = []
-        prefixes = ('Whole-body goal on', 'Sampling base poses')
+        prefixes = ('Whole-body goal on', 'Planning without')
+
+        def keep(message):
+            if message.msg.startswith(prefixes) or 'No usable full-body IK goal' in message.msg:
+                lines.append(message.msg)
+
         logs = self.client.node.create_subscription(
-            Log, '/rosout', lambda m: lines.append(m.msg) if m.msg.startswith(prefixes) else None,
-            QoSProfile(depth=100, reliability=ReliabilityPolicy.RELIABLE))
+            Log, '/rosout', keep, QoSProfile(depth=100, reliability=ReliabilityPolicy.RELIABLE))
         self.addCleanup(self.client.node.destroy_subscription, logs)
         return lines
 
-    def chosen_candidate(self, lines):
-        """The one line of `lines` that logs the chosen candidate, waiting up to 10 s for it."""
+    def use_solver(self, solver):
+        """Solve whole-body goals with whole_body_ik_solver `solver` until the test ends."""
+        self.client.set_parameter('whole_body_ik_solver', solver)
+        self.addCleanup(self.client.set_parameter, 'whole_body_ik_solver', 'full_body')
+
+    def logged(self, lines, text):
+        """The lines of `lines` that contain `text`, waiting up to 10 s for the first of them."""
         deadline = time.monotonic() + 10.0
-        while not any('candidate' in line for line in lines) and time.monotonic() < deadline:
+        while not any(text in line for line in lines) and time.monotonic() < deadline:
             time.sleep(0.1)
-        chosen = [line for line in lines if 'candidate' in line]
+        return [line for line in lines if text in line]
+
+    def chosen_candidate(self, lines):
+        """The one line of `lines` that logs the chosen candidate."""
+        chosen = self.logged(lines, 'candidate')
         self.assertEqual(len(chosen), 1, lines)
         return chosen[0]
+
+    def full_body_goal(self, group, target, heading):
+        """The base goal of a full-body IK goal on `group` for `target` in base_footprint, from `heading`."""
+        self.client.reset_world()
+        self.client.command(base=[0.0, 0.0, heading])
+        lines = self.record_log()
+        self.client.settle()
+        result = self.client.pose(group, target, frame='base_footprint')
+        self.assertTrue(result.success, result.status)
+        goals = self.client.base_goals()
+        self.assertEqual(len(goals), 1)
+        self.assertAlmostEqual(goals[0]['heading_start'], heading, delta=0.05)
+        self.assertTrue(self.logged(lines, 'full-body IK from'), lines)
+        return goals[0]
 
     def test_arm_groups_never_command_the_base(self):
         for group, controllers in harness.ARM_GROUPS.items():
@@ -178,6 +205,8 @@ class TestWholeBodyOption(unittest.TestCase):
             ('whole_body_max_view_angle', 0.0),
             ('whole_body_max_view_angle', -0.5),
             ('whole_body_view_frame', ''),
+            ('whole_body_ik_solver', 'dls'),
+            ('whole_body_ik_solver', ''),
         )
         for name, value in cases:
             with self.subTest(name=name, value=value):
@@ -193,6 +222,8 @@ class TestWholeBodyOption(unittest.TestCase):
                 self.assertTrue(result.successful, result.reason)
 
     def test_far_goal_with_weights_and_a_rest_state(self):
+        # The weights rank the sampled base poses.
+        self.use_solver('sampled')
         # Each value with the one commander.launch.py starts the commander with.
         settings = {
             'whole_body_weight_base_xy': (1.0, 0.2),
@@ -251,8 +282,12 @@ class TestWholeBodyOption(unittest.TestCase):
         warnings = [line for line in lines if 'past whole_body_max_view_angle' in line]
         self.assertEqual(len(warnings), 1, lines)
         self.assertIn('no base pose in view reached it', warnings[0])
+        # The full-body goal leaves the target off the camera's axis as well, so the goal
+        # got here by falling back to the sampled base poses.
+        self.assertEqual(len(self.logged(lines, 'No usable full-body IK goal')), 1, lines)
 
     def test_view_frame_without_a_transform_samples_without_the_limit(self):
+        self.use_solver('sampled')
         self.client.set_parameter('whole_body_view_frame', 'no_such_frame')
         self.addCleanup(self.client.set_parameter, 'whole_body_view_frame', 'zed_head_left_camera_frame')
         lines = self.record_log()
@@ -262,13 +297,13 @@ class TestWholeBodyOption(unittest.TestCase):
         self.assertEqual(len(self.client.base_goals()), 1)
         chosen = self.chosen_candidate(lines)
         self.assertNotIn("off the camera's axis", chosen)
-        self.assertTrue(
-            [line for line in lines if line.startswith('Sampling base poses without whole_body_max_view_angle')],
-            lines)
+        self.assertTrue(self.logged(lines, 'Planning without whole_body_max_view_angle'), lines)
 
     def test_no_goal_spins_the_base_near_the_heading_seam(self):
-        # Keeping the target in view also allows turns toward the arm's side, away from the
-        # seam, so only the poses without the view limit nearly all lie past -pi.
+        # The sampled base poses. Keeping the target in view also allows turns toward the
+        # arm's side, away from the seam, so only the poses without the view limit nearly
+        # all lie past -pi.
+        self.use_solver('sampled')
         self.client.set_parameter('whole_body_max_view_angle', 4.0)
         self.addCleanup(self.client.set_parameter, 'whole_body_max_view_angle', LAUNCH_MAX_VIEW_ANGLE)
         for heading in (-3.0, -1.5, 1.5, 3.0):
@@ -286,6 +321,28 @@ class TestWholeBodyOption(unittest.TestCase):
                     # Nearly every sampled heading for this goal lies past -pi, so a
                     # refusal here would mean the base cannot turn across the seam.
                     self.assertGreater(goals[0]['base_end'][2], 0.0, 'The goal did not cross the seam')
+
+    def test_full_body_goal_turns_across_the_heading_seam(self):
+        # A target given in base_footprint has the same full-body goal from every heading,
+        # rotated with the base. From heading 0 the goal turns the base by `turn`; started
+        # half that turn short of +-pi, the same goal ends past the seam, and the base takes
+        # the short way there rather than nearly 2 pi the long way round.
+        cases = (
+            ('whole_body_left', harness.FAR_TARGET),
+            ('whole_body_right', harness.FAR_TARGET_RIGHT),
+        )
+        for group, target in cases:
+            with self.subTest(group=group):
+                x, y, turn = self.full_body_goal(group, target, 0.0)['base_end']
+                self.assertGreater(abs(turn), 0.05)
+                heading = math.copysign(math.pi - abs(turn) / 2.0, turn)
+                goal = self.full_body_goal(group, target, heading)
+                end_x, end_y, end_heading = goal['base_end']
+                self.assertLess(end_heading * heading, 0.0, f'The goal did not cross the seam: {goal}')
+                self.assertAlmostEqual(math.remainder(end_heading - heading - turn, 2.0 * math.pi), 0.0, delta=0.02)
+                self.assertAlmostEqual(end_x, x * math.cos(heading) - y * math.sin(heading), delta=0.01)
+                self.assertAlmostEqual(end_y, x * math.sin(heading) + y * math.cos(heading), delta=0.01)
+                self.assertLess(goal['turned'], 1.0)
 
     def test_refused_while_nav2_has_a_goal(self):
         publisher = self.client.node.create_publisher(

@@ -381,6 +381,22 @@ TEST(WholeBodyGoal, ViewAngleIsMeasuredFromTheCamera)
     EXPECT_NEAR(whole_body_goal::viewAngle({0.0, 0.0, 0.0}, {0.0, 0.0}, {-1.0, 0.0}), M_PI, 1e-9);
 }
 
+TEST(WholeBodyGoal, HeadsTowardATargetOnlyWhenItIsAwayFromTheBase)
+{
+    // The bearing from the base, whatever the base's own heading.
+    const auto behind = whole_body_goal::headingToward({1.0, 1.0, 0.5}, {0.0, 1.0});
+    ASSERT_TRUE(behind.has_value());
+    EXPECT_NEAR(std::abs(*behind), M_PI, 1e-9);
+    const auto ahead = whole_body_goal::headingToward({0.0, 0.0, -2.0}, {1.0, 1.0});
+    ASSERT_TRUE(ahead.has_value());
+    EXPECT_NEAR(*ahead, M_PI / 4, 1e-9);
+    // Over the base the bearing says nothing, and the heading is left alone.
+    EXPECT_FALSE(whole_body_goal::headingToward({1.0, 1.0, 0.5}, {1.0, 1.0}).has_value());
+    EXPECT_FALSE(
+        whole_body_goal::headingToward({0.0, 0.0, 0.0}, {whole_body_goal::kMinBearingDistance - 0.01, 0.0})
+            .has_value());
+}
+
 TEST(WholeBodyGoal, WeightsDoNotChangeWhichBasePosesAreSampled)
 {
     std::mt19937 rng_a(7);

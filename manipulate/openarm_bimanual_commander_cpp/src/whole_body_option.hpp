@@ -7,10 +7,20 @@
 //
 // A whole-body goal is frozen in map when it arrives. The current base pose is
 // tried first through the matching *_arm_lift group, so a reachable target does
-// not move the base. Otherwise base poses are sampled so that the arm's shoulder
-// stands behind the hand, the ones with a usable IK solution are ranked by the
-// weighted cost in whole_body_goal.hpp, and they are planned to with the whole-body
-// group, cheapest first.
+// not move the base. What follows depends on whole_body_ik_solver.
+//
+// full_body (the default): one joint state for the base, the lift and the arm comes
+// from the damped least squares solver in dls_ik.hpp, with the base and the lift held
+// near where they stand and the arm drawn toward the rest state in the null space of
+// the hand task. The arm-only attempt runs the same solver with the base held, and then
+// TRAC-IK, which reaches the goals that need an arm joint on its stop. The whole-body
+// group plans to that state with RRTConnect. A solution that is not usable,
+// or a plan that fails, falls back to the sampled path below.
+//
+// sampled: base poses are sampled so that the arm's shoulder stands behind the hand,
+// the ones with a usable IK solution are ranked by the weighted cost in
+// whole_body_goal.hpp, and they are planned to with the whole-body group, cheapest
+// first.
 //
 // Every refusal is an accepted goal followed by an abort with a reason in the
 // status string, because a rejected goal gives the client no reason.
@@ -58,9 +68,11 @@
 #include <set>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "collision_matrix_edit.hpp"
+#include "dls_ik_moveit.hpp"
 #include "whole_body_goal.hpp"
 
 class WholeBodyOption
@@ -134,11 +146,12 @@ public:
         node_->declare_parameter<int64_t>("whole_body_candidates", static_cast<int64_t>(max_candidates_));
         node_->declare_parameter<double>("whole_body_max_view_angle", max_view_angle_);
         node_->declare_parameter<std::string>("whole_body_view_frame", view_frame_);
+        node_->declare_parameter<std::string>("whole_body_ik_solver", ik_solver_);
         const auto goal_parameters = node_->get_parameters(
             {"whole_body_rest_state", "whole_body_weight_base_xy", "whole_body_weight_base_yaw",
              "whole_body_weight_lift", "whole_body_weight_facing", "whole_body_weight_arm_joints",
              "whole_body_weight_rest", "whole_body_candidates", "whole_body_max_view_angle",
-             "whole_body_view_frame"});
+             "whole_body_view_frame", "whole_body_ik_solver"});
         for (const auto & p : goal_parameters) {
             std::string reason;
             if (!validateParameter(p, reason)) throw std::invalid_argument(reason);
@@ -283,6 +296,20 @@ public:
                 for (const auto * link : joint->getDescendantLinkModels()) entry.idle_links.insert(link->getName());
             }
             entry.lift_held = spec[6];
+            // The solver works in the model frame, so goals have to be frozen in it.
+            if (model->getModelFrame() != "map") {
+                RCLCPP_WARN(
+                    node_->get_logger(), "whole_body_ik_solver full_body unavailable on %s: the model frame is '%s', "
+                    "not map", spec[0].c_str(), model->getModelFrame().c_str());
+            } else {
+                try {
+                    entry.chain = std::make_shared<dls_ik::MoveItChain>(model, spec[0], spec[2]);
+                } catch (const std::exception & ex) {
+                    RCLCPP_WARN(
+                        node_->get_logger(), "whole_body_ik_solver full_body unavailable on %s: %s", spec[0].c_str(),
+                        ex.what());
+                }
+            }
             entries_[spec[0]] = entry;
         }
         applyPlanningParameters();
@@ -344,6 +371,10 @@ public:
             reason = name + " must name a frame";
             return false;
         }
+        if (name == "whole_body_ik_solver" && p.as_string() != "full_body" && p.as_string() != "sampled") {
+            reason = name + " must be full_body or sampled";
+            return false;
+        }
         if (name == "whole_body_rest_state") {
             for (const char * group : {"left_arm_lift", "right_arm_lift"}) {
                 if (!model_->hasJointModelGroup(group)) continue;
@@ -379,6 +410,7 @@ public:
             else if (name == "whole_body_candidates") max_candidates_ = static_cast<std::size_t>(p.as_int());
             else if (name == "whole_body_max_view_angle") max_view_angle_ = p.as_double();
             else if (name == "whole_body_view_frame") view_frame_ = p.as_string();
+            else if (name == "whole_body_ik_solver") ik_solver_ = p.as_string();
             else if (name == "whole_body_weight_arm_joints") {
                 const auto weights = p.as_double_array();
                 std::copy(weights.begin(), weights.end(), weights_.arm.begin());
@@ -450,22 +482,50 @@ public:
         std::shared_ptr<MoveGroupInterface> runner;
         double travel = 0.0;
 
+        // A group whose chain the solver cannot model keeps the sampled path, and so does a
+        // goal that arrives before /joint_states has given every joint of the chain: the
+        // solver would hold a missing joint, the lift among them, at its model default.
+        bool full_body = settings.ik_solver == "full_body" && entry.chain;
+        if (full_body) {
+            const std::string unseen = entry.chain->unknown(currentWithBase(base));
+            if (!unseen.empty()) {
+                RCLCPP_WARN(
+                    node_->get_logger(), "[%s] No position for %s on /joint_states yet: sampling base poses instead "
+                    "of the full-body IK", group_name.c_str(), unseen.c_str());
+                full_body = false;
+            }
+        }
         std::map<std::string, double> joints;
-        if (solveForArmAlone(entry, goal, base, settings.rest, joints)) {
+        if (solveForArmAlone(entry, goal, base, settings.rest, full_body, joints)) {
             setStartToCurrent(entry.arm);
             if (entry.arm->setJointValueTarget(joints) &&
                 planRetryingInvalid(*entry.arm, plan, canceled) == moveit::core::MoveItErrorCode::SUCCESS) {
                 runner = entry.arm;
             } else {
                 RCLCPP_INFO(
-                    node_->get_logger(), "[%s] No arm-only path to the IK solution: sampling base poses",
-                    group_name.c_str());
+                    node_->get_logger(), "[%s] No arm-only path to the IK solution: %s", group_name.c_str(),
+                    full_body ? "solving for the whole body" : "sampling base poses");
             }
         }
         if (canceled()) return cancelResult();
 
+        // Both base paths share one lookup, so a missing view frame is reported once.
+        const auto view = runner ? std::nullopt : viewLimit(settings);
+        if (!runner && full_body) {
+            const Outcome planned =
+                planWithFullBodyIk(entry, group_name, goal, base, settings, view, canceled, plan, travel);
+            if (planned.canceled) return planned;
+            if (planned.success) {
+                runner = entry.body;
+            } else {
+                RCLCPP_INFO(
+                    node_->get_logger(), "[%s] %s: sampling base poses", group_name.c_str(), planned.status.c_str());
+            }
+        }
+
         if (!runner) {
-            Outcome planned = planWithSampledBase(entry, group_name, goal, base, settings, canceled, plan, travel);
+            Outcome planned =
+                planWithSampledBase(entry, group_name, goal, base, settings, view, canceled, plan, travel);
             if (!planned.success) return planned;
             runner = entry.body;
         }
@@ -533,6 +593,10 @@ private:
         std::string idle_arm;              // the other arm's group, which this goal never moves
         std::set<std::string> idle_links;  // links that move with the other arm's joints
         std::string lift_held;             // this arm's group without the lift, for IK at the current height
+        // The whole-body group's kinematics for whole_body_ik_solver full_body. Null when the
+        // solver cannot model the group, which then keeps the sampled path. Used by one goal
+        // at a time, because it keeps the state it computes with.
+        std::shared_ptr<dls_ik::MoveItChain> chain;
     };
 
     // The parameters one goal uses, read once so that a change during the goal cannot
@@ -545,6 +609,7 @@ private:
         std::size_t max_candidates;
         double max_view_angle;  // pi when off
         std::string view_frame;
+        std::string ik_solver;  // full_body or sampled
     };
 
     // The per-joint weights of whole_body_weight_rest, which holds one weight for every arm
@@ -576,6 +641,7 @@ private:
             settings.max_candidates = max_candidates_;
             settings.max_view_angle = max_view_angle_;
             settings.view_frame = view_frame_;
+            settings.ik_solver = ik_solver_;
         }
         // The lift stays out: it is the slowest joint, so a goal near its current height
         // arrives soonest, and its weight is on its own motion.
@@ -901,24 +967,26 @@ private:
     }
 
     // A joint solution for the arm and lift with the base where it is. Moving the base for a
-    // goal the arm can reach is the one thing this first attempt exists to prevent, and one
-    // IK answer says little: each call gets about 50 ms, and its solution can miss the
-    // clearance check from one seed and pass it from another. So this tries a few times.
+    // goal the arm can reach is the one thing this first attempt exists to prevent, so it
+    // tries several solvers and seeds before it gives up.
     //
-    // For a goal near the hand's height, the first calls hold the lift at its height, and
-    // for one well above or below it, the last ones do; see whole_body_goal::holdLiftFirst.
+    // It tries the lift held at its height and the lift free, in the order
+    // whole_body_goal::holdLiftFirst gives for the goal's height. With dls, which
+    // whole_body_ik_solver full_body sets, each lift mode first runs the solver of
+    // planWithFullBodyIk with the base held, once from the current posture and once from
+    // the rest state; it is deterministic, so one run per seed is enough. TRAC-IK follows
+    // in every case, because the DLS keeps the arm kLimitMargin inside its stops and some
+    // goals the arm reaches need a joint on a stop: a hand close in front and pointing
+    // forward puts joint3 and joint5 at pi/2. One TRAC-IK answer says little: each call
+    // gets about 50 ms, and its solution can miss the clearance check from one seed and
+    // pass it from another. So it runs a few times.
     //
     // A lift that stopped just past its limit would carry into those solutions and fail
     // setJointValueTarget. So they solve with the lift at the limit, where the plan starts.
     bool solveForArmAlone(
         const Entry & entry, const geometry_msgs::msg::Pose & goal, const BasePose & base,
-        const std::map<std::string, double> & rest, std::map<std::string, double> & joints)
+        const std::map<std::string, double> & rest, bool dls, std::map<std::string, double> & joints)
     {
-        struct Call
-        {
-            const std::string & group;
-            const std::map<std::string, double> & seed;
-        };
         const std::map<std::string, double> current_state;
         std::map<std::string, double> held_current;
         const auto lift_at_limit = startAtJointLimits({"lift_joint"}).joint_state;
@@ -927,7 +995,17 @@ private:
         }
         std::map<std::string, double> held_rest = rest;
         held_rest.insert(held_current.begin(), held_current.end());
-        const std::string & with_lift = entry.arm->getName();
+
+        // The variables the DLS frees, and the group and seeds of the TRAC-IK calls.
+        struct LiftMode
+        {
+            dls_ik::Free free;
+            const std::string & group;
+            std::vector<const std::map<std::string, double> *> seeds;
+        };
+        const LiftMode lift_held{dls_ik::Free::Arm, entry.lift_held, {&held_current, &held_rest}};
+        const LiftMode lift_free{
+            dls_ik::Free::ArmAndLift, entry.arm->getName(), {&current_state, &rest, &current_state, &rest}};
         std::optional<double> hand_z;
         try {
             hand_z = tf_buffer_->lookupTransform("map", entry.tip, tf2::TimePointZero).transform.translation.z;
@@ -935,33 +1013,56 @@ private:
             RCLCPP_WARN(node_->get_logger(), "Arm-only IK frees the lift first: %s", ex.what());
         }
         const bool hold_first = whole_body_goal::holdLiftFirst(goal.position.z, hand_z);
-        const std::array<Call, 6> held_first = {{
-            {entry.lift_held, held_current},
-            {entry.lift_held, held_rest},
-            {with_lift, current_state},
-            {with_lift, rest},
-            {with_lift, current_state},
-            {with_lift, rest},
-        }};
-        const std::array<Call, 6> free_first = {{
-            {with_lift, current_state},
-            {with_lift, rest},
-            {with_lift, current_state},
-            {with_lift, rest},
-            {entry.lift_held, held_current},
-            {entry.lift_held, held_rest},
-        }};
-        const auto & calls = hold_first ? held_first : free_first;
+
+        const auto current = currentWithBase(base);
+        auto at_rest = current;
+        for (const auto & [name, value] : rest) at_rest[name] = value;
+        const Eigen::Isometry3d target = toIsometry(goal);
+        int dls_runs = 0;
+        int dls_reached = 0;
+        int dls_on_limit = 0;
+        const auto byDls = [&](dls_ik::Free free) {
+            auto & chain = *entry.chain;
+            const auto limits = chain.joints(current, rest, free);
+            for (const std::map<std::string, double> * seed : {&current, &std::as_const(at_rest)}) {
+                ++dls_runs;
+                const auto result = dls_ik::solve(chain.function(), limits, chain.vector(*seed), target);
+                if (!result.reached) continue;
+                ++dls_reached;
+                joints = armJoints(entry, chain.named(result.q));
+                if (nearJointLimit(joints)) {
+                    ++dls_on_limit;
+                    continue;
+                }
+                if (goalHasClearance(base, joints)) return true;
+            }
+            return false;
+        };
+        int calls = 0;
         int solved = 0;
-        for (const auto & call : calls) {
-            if (!solveAtBase(entry, call.group, goal, base, joints, call.seed)) continue;
-            ++solved;
-            if (goalHasClearance(base, joints)) return true;
+        const auto byTracIk = [&](const LiftMode & mode) {
+            for (const auto * seed : mode.seeds) {
+                ++calls;
+                if (!solveAtBase(entry, mode.group, goal, base, joints, *seed)) continue;
+                ++solved;
+                if (goalHasClearance(base, joints)) return true;
+            }
+            return false;
+        };
+
+        for (const LiftMode * mode : {hold_first ? &lift_held : &lift_free, hold_first ? &lift_free : &lift_held}) {
+            if (dls && byDls(mode->free)) return true;
+            if (byTracIk(*mode)) return true;
+        }
+        std::string dls_text;
+        if (dls) {
+            dls_text = std::to_string(dls_reached) + " of " + std::to_string(dls_runs) +
+                       " DLS solves reached the goal, " + std::to_string(dls_on_limit) + " of those on a joint limit; ";
         }
         RCLCPP_INFO(
-            node_->get_logger(), "[%s] No usable arm-only solution (%d of %zu IK calls solved, none with clearance, "
-            "lift %s first): sampling base poses", entry.arm->getName().c_str(), solved, calls.size(),
-            hold_first ? "held" : "free");
+            node_->get_logger(), "[%s] No usable arm-only solution (%s%d of %d TRAC-IK calls solved; none with "
+            "clearance, lift %s first): %s", entry.arm->getName().c_str(), dls_text.c_str(), solved, calls,
+            hold_first ? "held" : "free", dls ? "solving for the whole body" : "sampling base poses");
         return false;
     }
 
@@ -1160,7 +1261,7 @@ private:
                 {t.transform.translation.x, t.transform.translation.y}, settings.max_view_angle};
         } catch (const tf2::TransformException & ex) {
             RCLCPP_WARN(
-                node_->get_logger(), "Sampling base poses without whole_body_max_view_angle: %s", ex.what());
+                node_->get_logger(), "Planning without whole_body_max_view_angle: %s", ex.what());
             return std::nullopt;
         }
     }
@@ -1192,12 +1293,220 @@ private:
         return joint_positions_;
     }
 
+    // currentJoints with the base at `base`, as the solver's chain names it.
+    std::map<std::string, double> currentWithBase(const BasePose & base)
+    {
+        auto current = currentJoints();
+        current["virtual_joint/x"] = base[0];
+        current["virtual_joint/y"] = base[1];
+        current["virtual_joint/theta"] = base[2];
+        return current;
+    }
+
+    static Eigen::Isometry3d toIsometry(const geometry_msgs::msg::Pose & pose)
+    {
+        const Eigen::Quaterniond q =
+            Eigen::Quaterniond(pose.orientation.w, pose.orientation.x, pose.orientation.y, pose.orientation.z)
+                .normalized();
+        Eigen::Isometry3d t = Eigen::Isometry3d::Identity();
+        t.translation() = Eigen::Vector3d(pose.position.x, pose.position.y, pose.position.z);
+        t.linear() = q.toRotationMatrix();
+        return t;
+    }
+
+    // The arm and the lift of a solver solution, the joints of the *_arm_lift group.
+    static std::map<std::string, double> armJoints(const Entry & entry, const std::map<std::string, double> & values)
+    {
+        std::map<std::string, double> joints;
+        for (const auto & name : entry.arm->getActiveJoints()) {
+            const auto known = values.find(name);
+            if (known != values.end()) joints[name] = known->second;
+        }
+        return joints;
+    }
+
+    // How one plan of the whole-body group to a goal state ended.
+    struct BasePlan
+    {
+        bool success{false};
+        bool out_of_bounds{false};  // setJointValueTarget refused the goal state
+        int code{0};                // MoveIt's code when no plan was found
+        std::string spin;           // why a plan that turned the base too far was dropped
+    };
+
+    // Plans the whole-body group from the current state, with the base at `base`, to the
+    // arm and lift `joints` with the base at `sample`. Sets `travel` on success.
+    BasePlan planToBase(
+        const Entry & entry, const BasePose & base, const BasePose & sample, std::map<std::string, double> joints,
+        double planning_time, const CancelCheck & canceled, MoveGroupInterface::Plan & plan, double & travel)
+    {
+        BasePlan result;
+        joints["virtual_joint/x"] = sample[0];
+        joints["virtual_joint/y"] = sample[1];
+        joints["virtual_joint/theta"] = sample[2];
+        // By-name start: the current-state message fails to plan in part of the heading range.
+        moveit_msgs::msg::RobotState start = repairedStart(entry.body->getName());
+        start.joint_state.name.insert(
+            start.joint_state.name.end(), {"virtual_joint/x", "virtual_joint/y", "virtual_joint/theta"});
+        start.joint_state.position.insert(start.joint_state.position.end(), {base[0], base[1], base[2]});
+        entry.body->setStartState(start);
+        if (!entry.body->setJointValueTarget(joints)) {
+            result.out_of_bounds = true;
+            return result;
+        }
+        // RRTConnect samples the base uniformly in this box, and path simplification
+        // does not always remove a waypoint far off the straight line. A 5 m box gave
+        // 2.18 m of travel for a 1.02 m displacement, through space the camera may not
+        // have seen. So the small box around the straight line comes first, and the
+        // large one only finds a way around an obstacle. A plan that failed validation
+        // did find a path in the small box, so it does not widen the box: in the
+        // planning benchmark, that widening caused every base path more than 0.25 m
+        // off the straight line.
+        const auto plan_in_box = [&](double margin, double seconds) {
+            entry.body->setPlanningTime(seconds);
+            entry.body->setWorkspace(
+                std::min(base[0], sample[0]) - margin, std::min(base[1], sample[1]) - margin, -1.0,
+                std::max(base[0], sample[0]) + margin, std::max(base[1], sample[1]) + margin, 3.0);
+            return planRetryingInvalid(*entry.body, plan, canceled);
+        };
+        auto code = plan_in_box(0.3, std::min(2.0, planning_time));
+        if (code != moveit::core::MoveItErrorCode::SUCCESS &&
+            code != moveit::core::MoveItErrorCode::INVALID_MOTION_PLAN && !canceled()) {
+            code = plan_in_box(5.0, planning_time);
+        }
+        if (code != moveit::core::MoveItErrorCode::SUCCESS) {
+            result.code = code.val;
+            return result;
+        }
+        const double turned = totalTurn(plan);
+        const double heading_change = std::abs(std::remainder(sample[2] - base[2], 2.0 * M_PI));
+        // The UnwrapPlanarHeading adapter in move_group keeps a plan from taking
+        // the long way round across +-pi. This catches a pipeline that runs
+        // without it, or a plan that really does spin. Smaller wiggles around
+        // obstacles are normal, hence the margin of pi.
+        if (turned > heading_change + M_PI) {
+            result.spin = " Last plan spun " + std::to_string(turned) + " rad for a heading change of " +
+                          std::to_string(heading_change) + " rad.";
+            return result;
+        }
+        travel = basePathLength(plan);
+        result.success = true;
+        return result;
+    }
+
+    // The full-body goal of whole_body_ik_solver full_body, after the report's IK: one
+    // joint state from dls_ik::solve() with the base, the lift and the arm free, the base's
+    // position and the lift held near where they stand, its heading drawn toward the target
+    // (whole_body_goal::headingToward), and the arm drawn toward the rest state, all in the
+    // null space of the hand task. The heading follows the target because the head camera's
+    // axis keeps the base's heading, and a goal that leaves the target out of view is not
+    // planned to. The whole-body group plans to it as it plans to a sampled base pose. The
+    // solve runs from the current posture, then from the rest state
+    // unless that ends in the same state. A solution that misses the goal, ends on a joint
+    // limit, lacks clearance or leaves the target out of the camera's view is not planned
+    // to, and the failure's status says why, for moveTo to log before it falls back.
+    Outcome planWithFullBodyIk(
+        const Entry & entry, const std::string & group_name, const geometry_msgs::msg::Pose & goal,
+        const BasePose & base, const GoalSettings & settings, const std::optional<whole_body_goal::ViewLimit> & view,
+        const CancelCheck & canceled, MoveGroupInterface::Plan & plan, double & travel)
+    {
+        auto & chain = *entry.chain;
+        const auto current = currentWithBase(base);
+        auto at_rest = current;
+        for (const auto & [name, value] : settings.rest) at_rest[name] = value;
+        const auto limits = chain.joints(
+            current, settings.rest, dls_ik::Free::WholeBody,
+            whole_body_goal::headingToward(base, {goal.position.x, goal.position.y}));
+        const Eigen::Isometry3d target = toIsometry(goal);
+        double planning_time;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            planning_time = planning_time_;
+        }
+        std::vector<Eigen::VectorXd> tried;
+        std::string reasons;
+        const std::array<std::pair<const char *, const std::map<std::string, double> *>, 2> seeds = {{
+            {"the current posture", &current},
+            {"the rest state", &at_rest},
+        }};
+        for (const auto & [seed_name, seed] : seeds) {
+            if (canceled()) return cancelResult();
+            const auto result = dls_ik::solve(chain.function(), limits, chain.vector(*seed), target);
+            if (std::any_of(tried.begin(), tried.end(), [&](const auto & q) {
+                    return dls_ik::sameSolution(limits, q, result.q, 1e-3);
+                })) {
+                continue;
+            }
+            tried.push_back(result.q);
+            const auto values = chain.named(result.q);
+            const BasePose sample{values.at("virtual_joint/x"), values.at("virtual_joint/y"),
+                                  values.at("virtual_joint/theta")};
+            const auto joints = armJoints(entry, values);
+            double from_rest = 0.0;
+            for (const auto & [name, value] : settings.rest) {
+                const auto at = joints.find(name);
+                if (at != joints.end()) from_rest += std::abs(at->second - value);
+            }
+            const auto lift = joints.find("lift_joint");
+            const auto lift_now = current.find("lift_joint");
+            const double lift_moved = lift != joints.end() && lift_now != current.end()
+                                          ? std::abs(lift->second - lift_now->second)
+                                          : 0.0;
+            RCLCPP_INFO(
+                node_->get_logger(),
+                "[%s] Full-body IK from %s: %s after %d iterations (1 mm after %d), %.3f mm and %.3f mrad off, "
+                "base %.3f m %.3f rad, lift %.3f m, arm %.3f rad from rest state '%s'",
+                group_name.c_str(), seed_name, result.reached ? "reached" : "missed", result.iterations,
+                result.iterations_to_mm, result.position_error * 1000.0, result.orientation_error * 1000.0,
+                std::hypot(sample[0] - base[0], sample[1] - base[1]),
+                std::abs(std::remainder(sample[2] - base[2], 2.0 * M_PI)), lift_moved, from_rest,
+                settings.rest_state.c_str());
+            const std::string from = std::string(reasons.empty() ? "" : "; ") + "from " + seed_name + ", ";
+            if (!result.reached) {
+                reasons += from + "missed the goal";
+                continue;
+            }
+            if (nearJointLimit(joints)) {
+                reasons += from + "a joint ends on its limit";
+                continue;
+            }
+            std::set<std::string> contacts;
+            if (!goalHasClearance(sample, joints, &contacts)) {
+                reasons += from + (touchesIdleArm(entry, contacts) ? "the idle arm (" + entry.idle_arm + ") is in the way"
+                                                                    : "in collision or too close to it");
+                continue;
+            }
+            if (view) {
+                const double angle =
+                    whole_body_goal::viewAngle(sample, view->camera, {goal.position.x, goal.position.y});
+                if (angle > view->max_angle) {
+                    char text[96];
+                    std::snprintf(text, sizeof(text), "the target ends %.3f rad off the camera's axis", angle);
+                    reasons += from + text;
+                    continue;
+                }
+            }
+            const BasePlan attempt = planToBase(entry, base, sample, joints, planning_time, canceled, plan, travel);
+            if (canceled()) return cancelResult();
+            if (attempt.success) {
+                RCLCPP_INFO(
+                    node_->get_logger(), "Whole-body goal on %s: full-body IK from %s, base travel %.3f m",
+                    group_name.c_str(), seed_name, travel);
+                return Outcome{true, false, ""};
+            }
+            reasons += from + (attempt.out_of_bounds ? std::string("the goal is outside the joint bounds")
+                               : !attempt.spin.empty() ? "the plan spun"
+                                                       : "planning failed with MoveIt code " +
+                                                             std::to_string(attempt.code));
+        }
+        return fail("No usable full-body IK goal (" + reasons + ")");
+    }
+
     Outcome planWithSampledBase(
         const Entry & entry, const std::string & group_name, const geometry_msgs::msg::Pose & goal,
-        const BasePose & base, const GoalSettings & settings, const CancelCheck & canceled,
-        MoveGroupInterface::Plan & plan, double & travel)
+        const BasePose & base, const GoalSettings & settings, const std::optional<whole_body_goal::ViewLimit> & view,
+        const CancelCheck & canceled, MoveGroupInterface::Plan & plan, double & travel)
     {
-        const auto view = viewLimit(settings);
         const auto samples = sampleBasePoses(entry, goal, base, settings.weights, view);
         const auto current = currentJoints();
         double planning_time;
@@ -1244,55 +1553,14 @@ private:
             if (!candidate) break;
             ++planned;
             const BasePose & sample = candidate->base;
-            std::map<std::string, double> joints = candidate->joints;
-            joints["virtual_joint/x"] = sample[0];
-            joints["virtual_joint/y"] = sample[1];
-            joints["virtual_joint/theta"] = sample[2];
-            // By-name start: the current-state message fails to plan in part of the heading range.
-            moveit_msgs::msg::RobotState start = repairedStart(entry.body->getName());
-            start.joint_state.name.insert(
-                start.joint_state.name.end(), {"virtual_joint/x", "virtual_joint/y", "virtual_joint/theta"});
-            start.joint_state.position.insert(start.joint_state.position.end(), {base[0], base[1], base[2]});
-            entry.body->setStartState(start);
-            if (!entry.body->setJointValueTarget(joints)) {
-                return fail("Base goal outside the joint bounds on " + group_name);
-            }
-            // RRTConnect samples the base uniformly in this box, and path simplification
-            // does not always remove a waypoint far off the straight line. A 5 m box gave
-            // 2.18 m of travel for a 1.02 m displacement, through space the camera may not
-            // have seen. So the small box around the straight line comes first, and the
-            // large one only finds a way around an obstacle. A plan that failed validation
-            // did find a path in the small box, so it does not widen the box: in the
-            // planning benchmark, that widening caused every base path more than 0.25 m
-            // off the straight line.
-            const auto plan_in_box = [&](double margin, double seconds) {
-                entry.body->setPlanningTime(seconds);
-                entry.body->setWorkspace(
-                    std::min(base[0], sample[0]) - margin, std::min(base[1], sample[1]) - margin, -1.0,
-                    std::max(base[0], sample[0]) + margin, std::max(base[1], sample[1]) + margin, 3.0);
-                return planRetryingInvalid(*entry.body, plan, canceled);
-            };
-            auto code = plan_in_box(0.3, std::min(2.0, planning_time));
-            if (code != moveit::core::MoveItErrorCode::SUCCESS &&
-                code != moveit::core::MoveItErrorCode::INVALID_MOTION_PLAN && !canceled()) {
-                code = plan_in_box(5.0, planning_time);
-            }
-            if (code != moveit::core::MoveItErrorCode::SUCCESS) {
-                last_code = code.val;
+            const BasePlan attempt =
+                planToBase(entry, base, sample, candidate->joints, planning_time, canceled, plan, travel);
+            if (attempt.out_of_bounds) return fail("Base goal outside the joint bounds on " + group_name);
+            if (!attempt.success) {
+                if (attempt.spin.empty()) last_code = attempt.code;
+                else last_spin = attempt.spin;
                 continue;
             }
-            const double turned = totalTurn(plan);
-            const double heading_change = std::abs(std::remainder(sample[2] - base[2], 2.0 * M_PI));
-            // The UnwrapPlanarHeading adapter in move_group keeps a plan from taking
-            // the long way round across +-pi. This catches a pipeline that runs
-            // without it, or a plan that really does spin. Smaller wiggles around
-            // obstacles are normal, hence the margin of pi.
-            if (turned > heading_change + M_PI) {
-                last_spin = " Last plan spun " + std::to_string(turned) + " rad for a heading change of " +
-                            std::to_string(heading_change) + " rad.";
-                continue;
-            }
-            travel = basePathLength(plan);
             const auto & m = candidate->motion;
             std::string view_note;
             if (view) {
@@ -1593,6 +1861,7 @@ private:
     std::size_t max_candidates_{whole_body_goal::kDefaultCandidates};
     double max_view_angle_{M_PI};
     std::string view_frame_{whole_body_goal::kDefaultViewFrame};
+    std::string ik_solver_{"full_body"};
     std::map<std::string, Nav2Status> nav2_status_;
     // The goals each controller's status topic lists, and which of them existed before
     // the current execution: only a new goal on a controller of the plan is its abort.
