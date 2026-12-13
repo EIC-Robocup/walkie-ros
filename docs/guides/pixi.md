@@ -44,6 +44,7 @@ add dependencies. It assumes you have finished
     | `.pixi/envs/docs/` | The installed documentation environment | No |
     | `walkie_real.repos` | Real-robot hardware packages (e.g. ZED wrapper). `pixi run setup-real` clones them. | Yes |
     | `install/setup.bash` | Created by the first build. pixi sources it when it activates the environment. | No |
+    | `manipulate/curobo/pixi.toml`, `manipulate/curobo/pixi.lock` | A second pixi workspace, for cuRobo. See [GPU Motion Planning (cuRobo)](curobo.md). | Yes |
 
 ## Run commands in the environment { #pixi-run-and-pixi-shell }
 
@@ -479,6 +480,10 @@ How pixi chooses the environment:
 - Everything else uses `default`, unless you pass `-e docs`.
 - `pixi install` installs only `default`. Use `pixi install -e docs` or
   `pixi install --all` for the others.
+
+cuRobo is not an environment of this workspace. It has its own workspace in
+`manipulate/curobo/`: pass `-m manipulate/curobo` to `pixi install` and
+`pixi run`. See [GPU Motion Planning (cuRobo)](curobo.md).
 
 ??? info "How the two environments are defined"
     pixi groups packages and tasks into **features**. An **environment** is a

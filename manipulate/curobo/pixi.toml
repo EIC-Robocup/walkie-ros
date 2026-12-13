@@ -1,0 +1,42 @@
+# cuRobo, NVIDIA's GPU motion planning library, in its own pixi workspace.
+#
+# This is deliberately not an environment of ../../pixi.toml. Every environment
+# there is re-solved when anyone runs `pixi add` or re-locks, and solving cuRobo
+# builds it from source: pixi installs the whole CUDA environment (about 18 GB)
+# to do that, and the install needs an NVIDIA GPU. Kept here, the main workspace
+# locks and installs as before, on any machine.
+#
+# Needs an NVIDIA GPU newer than Turing and driver >= 580.65.06.
+# See docs/guides/curobo.md.
+
+[workspace]
+name = "walkie-curobo"
+channels = ["https://prefix.dev/robostack-jazzy", "https://prefix.dev/conda-forge"]
+# The CUDA requirement lives on the platform: the solve uses CUDA 12 builds, and
+# the environment installs only on machines whose driver supports CUDA 12 or newer.
+platforms = [{ name = "linux-64-cuda", platform = "linux-64", cuda = "12" }]
+
+[dependencies]
+# Same RoboStack build set as ../../pixi.toml (docs/migrations/04-robostack-build-25.md).
+ros2-distro-mutex = "0.19.*"
+ros-jazzy-ros-base = "*"
+ros-jazzy-moveit-msgs = "*"
+ros-jazzy-rmw-zenoh-cpp = ">=0.2.11,<0.3"
+# PyTorch built for CUDA 12, and the CUDA Python packages cuRobo compiles its kernels with.
+pytorch-gpu = "*"
+warp-lang = "*"
+cuda-core = "*"
+
+[pypi-dependencies]
+# Pure Python at install time; cuRobo compiles its GPU kernels on first use.
+nvidia-curobo = { git = "https://github.com/NVlabs/curobo.git", tag = "v0.9.0" }
+
+# Tasks run in this folder. Changing them does not change pixi.lock.
+[tasks]
+check = { cmd = "python -m curobo.examples.getting_started.motion_planning --mode pose", description = "Plan with cuRobo's example robot to check the GPU setup (the first run compiles kernels for about 2 minutes)" }
+build-model = { cmd = "python -u scripts/build_model.py", description = "Build Walkie's cuRobo model, build/walkie.yml, from the URDF and SRDF exported with xacro (docs/guides/curobo.md)" }
+plan-test = { cmd = "python -u scripts/plan_test.py", description = "Plan between the SRDF's named poses with build/walkie.yml, to check the model" }
+
+[activation.env]
+# Same middleware as the main workspace (docs/guides/middleware.md).
+RMW_IMPLEMENTATION = "rmw_zenoh_cpp"

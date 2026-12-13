@@ -10,6 +10,8 @@ The workspace is managed by pixi + RoboStack Jazzy (`pixi.toml`, `pixi.lock`). T
 
 `pixi.toml` pins `ros2-distro-mutex = "0.19.*"` (RoboStack build set `_25`) so that `pixi add`/`pixi update` cannot move every ROS package to another build set. Changing the pin requires `pixi install` and `pixi run clean && pixi run build` (`build-pkg` is not enough); see `docs/guides/pixi.md`. Do not `pip install` into the pixi env.
 
+cuRobo (GPU motion planning) has its own pixi workspace, `manipulate/curobo/` (`pixi.toml`, `pixi.lock`): run its commands with `pixi run -m manipulate/curobo <task>`. It needs an NVIDIA GPU; re-locking it builds cuRobo from source and installs the whole CUDA environment first, so do it on a GPU machine. Its model build output, `manipulate/curobo/build/`, is not in Git. See `docs/guides/curobo.md`.
+
 ## Build
 
 ```bash

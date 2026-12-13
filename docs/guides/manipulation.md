@@ -5,6 +5,9 @@ their parallel grippers, and the vertical lift they are mounted on. MoveIt 2
 plans for the arms and the lift together, and a C++ commander node exposes
 MoveIt as ROS actions and services for task code.
 
+To plan on an NVIDIA GPU with cuRobo instead, see
+[GPU Motion Planning (cuRobo)](curobo.md). It is not connected to this stack yet.
+
 ## Launch the stack
 
 Start the Zenoh router first (see [Middleware (Zenoh)](middleware.md)). Run
