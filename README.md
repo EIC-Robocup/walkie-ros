@@ -6,7 +6,7 @@ ROS 2 Jazzy software stack for the Walkie robot (EIC RoboCup 2026): robot descri
 
 ## Documentation
 
-**https://eic-robocup-2026.github.io/walkie-ros/**
+**https://eic-robocup.github.io/walkie-ros/**
 
 The site is built from the [`docs/`](docs/index.md) folder, which you can also read directly on GitHub. To preview it locally:
 
