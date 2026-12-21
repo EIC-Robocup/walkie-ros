@@ -221,3 +221,9 @@ hardware/camera/zed-ros2-wrapper/
 .pixi/*
 !.pixi/config.toml
 
+
+# Planner research and earlier benchmarks: kept locally, not part of the repository
+experiments/
+full_body_ik/planner_bench/
+full_body_ik/results/
+full_body_ik/benchmark_execution.py

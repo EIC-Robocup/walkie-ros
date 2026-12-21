@@ -29,6 +29,7 @@ the root, so colcon finds every package below it. See
 | `scripts/` | Shell and Python helpers: bringup shortcuts, device setup, mapping |
 | `simulation/gazebo/` | `robot_simulation`: Gazebo worlds and launch files |
 | `simulation/mujoco/` | `walkie_mujoco_worlds`: named MuJoCo worlds and their offline tools |
+| `simulation/monopi_demo/` | `walkie_monopi_demo`: interactive demo of the MonoPi planner in MuJoCo |
 | `tools/` | Teleoperation and TF lookup service |
 
 ??? info "Folders created by tools (not in git)"
@@ -182,6 +183,14 @@ named MuJoCo worlds in `simulation/mujoco/`, not here.
 
 See [MuJoCo Simulation: Add a named world](../guides/simulation-mujoco.md#add-a-named-world)
 and [Chula Pat14 Room Simulation](../guides/simulation-chula-pat14.md).
+
+### simulation/monopi_demo/
+
+| Path | Package | Build type | Purpose |
+| --- | --- | --- | --- |
+| `simulation/monopi_demo/` | `walkie_monopi_demo` | ament_cmake | Interactive MuJoCo demo of the MoveIt pipeline `MonoPi`: launch file, RViz hand and base markers, base controller, camera cloud filter, and its own world `table_box` |
+
+See [Manipulation: With the MonoPi pipeline](../guides/manipulation.md#with-the-walkie_hybrid-pipeline).
 
 ### tools/
 

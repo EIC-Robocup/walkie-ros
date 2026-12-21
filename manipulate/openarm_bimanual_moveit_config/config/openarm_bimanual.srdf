@@ -69,6 +69,16 @@
         <group name="right_arm_lift"/>
     </group>
 
+    <!-- Full body: base (planar virtual joint: x, y, theta in map_frame) + lift + both arms.
+         Only with map_frame. Executed by whole_body_executor.py (base through cmd_vel), not
+         by move_group, which has no controller for the virtual joint. -->
+    <xacro:unless value="${'$(arg map_frame)' == ''}">
+        <group name="whole_body">
+            <joint name="virtual_joint"/>
+            <group name="both_arms_lift"/>
+        </group>
+    </xacro:unless>
+
     <group name="left_gripper">
         <joint name="openarm_left_finger_joint1"/>
     </group>

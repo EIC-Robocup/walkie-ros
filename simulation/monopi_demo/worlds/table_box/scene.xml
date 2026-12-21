@@ -1,0 +1,27 @@
+<mujoco model="table_box">
+  <compiler angle="radian" autolimits="true" />
+  <asset>
+    <texture name="grid" type="2d" builtin="checker" rgb1=".55 .57 .58" rgb2=".48 .5 .51" width="512" height="512" />
+    <material name="floor" texture="grid" texrepeat="8 8" reflectance="0.05" />
+    <material name="table" rgba="0.76 0.66 0.43 1" />
+    <material name="leg" rgba="0.4 0.42 0.43 1" />
+    <material name="box" rgba="0.85 0.25 0.2 1" />
+  </asset>
+  <worldbody>
+    <light name="sun" pos="0 0 4" dir="0 0 -1" directional="true" diffuse=".7 .7 .7" />
+    <geom name="floor" type="plane" size="4 4 0.05" material="floor" contype="1" conaffinity="1" condim="4" />
+    <!-- Table: top 1.2 x 0.7 m at 0.75 m, front edge 0.35 m in front of the robot (robot at the origin, facing +x;
+         the hands reach about 0.7 m forward at table height). -->
+    <body name="table" pos="0.95 0 0">
+      <geom name="table_top" type="box" pos="0 0 0.7275" size="0.6 0.35 0.0225" material="table" />
+      <geom name="table_leg_1" type="box" pos="-0.55 -0.3 0.3525" size="0.025 0.025 0.3525" material="leg" />
+      <geom name="table_leg_2" type="box" pos="-0.55 0.3 0.3525" size="0.025 0.025 0.3525" material="leg" />
+      <geom name="table_leg_3" type="box" pos="0.55 -0.3 0.3525" size="0.025 0.025 0.3525" material="leg" />
+      <geom name="table_leg_4" type="box" pos="0.55 0.3 0.3525" size="0.025 0.025 0.3525" material="leg" />
+    </body>
+    <!-- Box on the table in front of the right arm (fixed, so arm contacts cannot knock it off): 0.12 x 0.12 x 0.2 m. -->
+    <body name="box" pos="0.55 -0.22 0.75">
+      <geom name="box" type="box" pos="0 0 0.1" size="0.06 0.06 0.1" material="box" />
+    </body>
+  </worldbody>
+</mujoco>

@@ -8,6 +8,13 @@
 /**:
   ros__parameters:
     mujoco_plugins:
+      # Ground-truth pose of the robot's free body on /ground_truth/free_joint_states
+      # (mujoco_ros2_control_msgs/FreeJointStateArray, world frame = map frame of the named worlds).
+      # Read only by simulation tools such as walkie_hybrid_planner's ground_truth_localization.py.
+      ground_truth:
+        type: "mujoco_ros2_control_plugins/FreeJointStatePublisherPlugin"
+        body_names: ["base_footprint"]
+        publish_rate: 30.0
       mujoco_camera_plugin:
         type: "mujoco_ros2_control_plugins/CameraPlugin"
         camera_publish_rate: 5.0

@@ -1,0 +1,19 @@
+# Python dependencies of the optimizer server (hybrid_optimizer_server), installed into ./.venv:
+#   pixi run uv venv --python python3.12 --system-site-packages && pixi run uv sync
+# The venv sees the pixi environment (rclpy, numpy); only PyTorch is added. Never pip install into pixi.
+[project]
+name = "walkie-hybrid-planner-venv"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+dependencies = ["torch==2.9.1"]
+
+[tool.uv]
+package = false
+
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cu128" }]

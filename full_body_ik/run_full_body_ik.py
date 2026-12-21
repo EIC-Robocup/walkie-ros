@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """
-Walkie full-body IK: target GUI + MuJoCo preview, executed with MoveIt hybrid planning (lift + arms)
-and Nav2 (base).
+Walkie full-body IK: target GUI + MuJoCo preview, executed with one whole-body MoveIt plan (base +
+lift + arms; Nav2 approaches first when the base goal is far), or MoveIt hybrid planning for the
+lift + arms when the base stays.
 
 Start the walkie MuJoCo sim, Nav2 and MoveIt first (see README.md), then, from the repository root:
 
@@ -44,6 +45,16 @@ def main():
     parser.add_argument("--no-hybrid", dest="hybrid", action="store_false",
                         help="send the arms + lift to move_group (/move_action) instead of hybrid planning "
                              "(/run_hybrid_planning)")
+    parser.add_argument("--no-whole-body", dest="whole_body", action="store_false",
+                        help="send the base to Nav2 and the arms + lift to MoveIt separately, instead of "
+                             "one whole-body MoveIt plan (group whole_body) when the base moves")
+    parser.add_argument("--whole-body-radius", type=float, default=0.75,
+                        help="base goals within this distance [m] are planned whole-body directly; farther "
+                             "ones are approached with Nav2 first (default: %(default)s)")
+    parser.add_argument("--pipeline", default="ompl", choices=["ompl", "MonoPi"],
+                        help="move_group planning pipeline of the whole-body plan (and of the arms with --no-hybrid): "
+                             "MonoPi = GPU trajectory optimizer with OMPL as fallback (needs "
+                             "walkie_hybrid_planner's moveit_hybrid.launch.py) (default: %(default)s)")
     args = parser.parse_args()
 
     walkie = WalkieModel(args.model)
@@ -58,7 +69,7 @@ def main():
     else:
         preview = PreviewSim(walkie)
     bridge = RobotBridge(args.velocity_scaling, args.acceleration_scaling, args.planning_time,
-                         args.precise_base, args.hybrid)
+                         args.precise_base, args.hybrid, args.whole_body, args.whole_body_radius, args.pipeline)
 
     # targets at the home pose until the robot's state arrives (the loop then syncs to it)
     gui = TargetGUI({side: Target(pos, rotations.rotmat_to_euler_ZYX(R))

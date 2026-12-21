@@ -12,7 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 #
-# Standalone MoveIt (move_group + RViz, and hybrid planning with hybrid_planning:=true).
+# Standalone MoveIt (move_group + RViz, and hybrid planning with hybrid_planning:=true;
+# with a map frame also whole_body_executor for plans of the whole_body group).
 # Assumes bringup is already running (robot_state_publisher, ros2_control_node,
 # controllers; for map_frame:=map also the map -> base_footprint TF, e.g. Nav2).
 
@@ -174,6 +175,15 @@ def _make_nodes(context: LaunchContext, hardware_type_lc,
     )
 
     nodes = [move_group, rviz]
+    if map_frame:
+        # Runs plans of the SRDF group whole_body (base + lift + arms): move_group has no
+        # controller for the planar virtual joint.
+        nodes.append(Node(
+            package="openarm_bimanual_moveit_config",
+            executable="whole_body_executor.py",
+            parameters=[{"map_frame": map_frame, "use_sim_time": use_sim_time}],
+            output="screen",
+        ))
     if hybrid_planning == "true":
         nodes += _hybrid_planning_nodes(pkg_moveit, moveit_params, use_sim_time, map_frame)
     return nodes

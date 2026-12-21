@@ -1,8 +1,9 @@
 # Full-body IK (MuJoCo + Nav2 + MoveIt)
 
 Full-body IK for Walkie: one damped-least-squares solver moves both OpenArm arms, the lift and the base
-(x, y, yaw) towards end-effector targets. The solution is shown in a MuJoCo preview. On **Execute**, the
-lift and both arms go to MoveIt hybrid planning and the base pose goes to Nav2, and both execute at the same time.
+(x, y, yaw) towards end-effector targets. The solution is shown in a MuJoCo preview. On **Execute**, MoveIt
+plans the base, lift and both arms as one whole-body motion when the base goal is within 0.75 m. A farther base
+goal is first approached with Nav2. When the base stays, the lift and arms go to MoveIt hybrid planning.
 
 The IK comes from [Coordinated-Base-Arm-Motion-Control](https://github.com/MonochromePie/Coordinated-Base-Arm-Motion-Control)
 (`walker_robot/`). This folder is a standalone script with no colcon package and needs no build.
@@ -42,10 +43,14 @@ Workflow:
 4. **Sync preview to robot**: restarts the preview from the robot's state, for example after execution.
 5. **Cancel**: cancels both goals.
 
-**With a world.** If the sim runs a named world (`nav_mujoco_omnibot.launch.py world:=chula_pat14_6`), pass the
-same name, and the same `--variant` if you set one:
+**With a world.** To run in a named world, pass its name to both the sim and the IK tool, and the same
+`--variant` if you set one (for example `variant:=baked` in the launch and `--variant baked` here). The Chula
+PAT14-6 room, four terminals from the repository root:
 
 ```bash
+pixi run ros2 run rmw_zenoh_cpp rmw_zenohd
+pixi run ros2 launch robot_bringup nav_mujoco_omnibot.launch.py world:=chula_pat14_6
+pixi run ros2 launch openarm_bimanual_moveit_config moveit_only.launch.py hardware_type:=mujoco
 pixi run python full_body_ik/run_full_body_ik.py --world chula_pat14_6
 ```
 
@@ -55,11 +60,46 @@ furniture and moves nothing. It only shows where the robot is being sent. The x/
 plus 1 m. The world is built by `robot_bringup.world_loader` into `~/.ros/mujoco_worlds_full_body_ik`, so the
 sim's own generated files are never touched. Without `--world`, the x/y sliders cover ±15 m.
 
+**With the MonoPi planner.** To plan the whole-body motion with the GPU trajectory optimizer (OMPL
+RRT-Connect as its fallback), start MoveIt with `walkie_hybrid_planner`'s launch file instead and pass
+`--pipeline MonoPi` (setup and details: [walkie_hybrid_planner/README.md](walkie_hybrid_planner/README.md)):
+
+```bash
+pixi run ros2 launch walkie_hybrid_planner moveit_hybrid.launch.py hardware_type:=mujoco
+pixi run python full_body_ik/run_full_body_ik.py --world chula_pat14_6 --pipeline MonoPi
+```
+
 Options: `--velocity-scaling`, `--acceleration-scaling`, `--planning-time` (MoveIt), `--rate` (IK/preview Hz),
 `--model` (MJCF scene, default: the installed `walkie_description/mujoco/scene.xml`), `--no-precise-base` (see below),
-`--no-hybrid` (send the arms and lift to `move_group` instead of hybrid planning).
+`--no-hybrid` (send the arms and lift to `move_group` instead of hybrid planning), `--no-whole-body` (base to Nav2
+and arms + lift to MoveIt separately, at once, as before the whole-body plan), `--whole-body-radius` (default 0.75 m),
+`--pipeline` (`ompl` or `MonoPi`, the `move_group` pipeline of the whole-body plan; default `ompl`).
 
 ## What is sent
+
+Execute picks one of three paths from the distance between the robot's base and the IK base pose:
+
+| Base goal | Path |
+|---|---|
+| Under 1 cm and 1 deg | Lift + arms only: MoveIt hybrid planning (below) |
+| Within 0.75 m (`--whole-body-radius`) | One whole-body plan: MoveIt group `whole_body` (base + lift + arms), plan only on `/move_action`, run by `whole_body_executor` (`/whole_body_executor/execute_trajectory`) |
+| Farther | Nav2 `NavigateToPose` to an approach pose 0.5 m from the goal, with the goal's heading (on the line from the robot, or the nearest point on that circle that is free on the map). At the same time the arms go to the travel pose (`ARM_TRAVEL_POSE`, below) through MoveIt, lift held. When both are done, the whole-body plan runs from there |
+
+Travel pose (`ARM_TRAVEL_POSE` in `full_body_ik.py`): left arm joints 1 to 7 = (0.69, -0.25, 0.11, 1.92, 0, 0, -1.57),
+right arm mirrored except joint 1, which is -0.60 instead of -0.69. The description's `base_link` collision model has
+an extra box on the right side only (the column at y = -0.115); the exact mirror's right forearm enters it by 2 mm, so
+MoveIt rejects that pose (-0.63 is the first value that clears it). If the travel move fails, the whole-body plan
+still starts after Nav2, from wherever the arms are. A failed Nav2 approach stops the sequence.
+
+The whole-body plan bounds the base to a box 0.5 m around its start and goal. Before planning, the tool adds the
+occupied Nav2 map cells in that box to MoveIt's planning scene as 0.05 to 0.45 m high boxes (collision object
+`nav2_map`), so the base keeps clear of walls and furniture the head camera cannot see. In that plan the base
+links are checked against these boxes, not the octomap; the lift, arms and head are checked against the octomap.
+The executor drives the base through `cmd_vel` (not through Nav2's collision monitor) and the arms and lift on
+the same clock, slowing the arms when the base lags. See
+[Manipulation: Whole-body planning](../docs/guides/manipulation.md#whole-body-planning).
+
+With `--no-whole-body`, or when the base stays:
 
 | IK joints | Sent to | How |
 |---|---|---|
@@ -81,16 +121,31 @@ an IK base goal runs, the tool publishes `precise_goal_checker` (0.02 m, 0.01 ra
   to the plane. This also avoids sympy, which is not in the pixi environment.
 - **Solver**: `walkie_ik/inverse_kinematics.py` is an unchanged copy (selective DLS, joint-limit damping,
   null-space desired pose). `WalkieIK` (`full_body_ik.py`) is `BimanualIK` with the same tuning constants.
+  `CascadeIK` (`cascade.py`) runs it to convergence and, if it stops short of the target, continues with plain DLS
+  (no null-space pull) and then DLS with one damping for all joints. The MonoPi demo uses it to pick goals.
 - **Null-space base pose**: the base is pulled towards where the robot is now (set at each sync), not
   towards the map origin. The base therefore moves only as far as the arms need it to.
-- **Null-space arm posture**: the arms are pulled towards a chef-like rest pose (`ARM_REST_POSE` in
-  `full_body_ik.py`): elbows at 90°, upper arms about 16° out from the body, forearms forward and about 11° inward,
-  wrists neutral. The pull uses only the freedom the targets leave, so the hands still reach their targets.
+- **Null-space arm posture**: the arms are pulled towards a rest pose (`ARM_REST_POSE` in `full_body_ik.py`):
+  left arm joints 1 to 7 = (0, -0.4, 0.2, 1.7, 0.06, 0, 0), right arm mirrored (`mirrored_arms`: joints 1, 2, 3,
+  5, 6, 7 negated, joint 4 kept, which mirrors the hand pose exactly across the robot's x-z plane). The pull uses only the freedom the targets leave, so the hands still reach their targets.
   It shapes the posture most with position-only targets. With full 6D targets, only the elbow swivel is left
   free. `ARM_REST_GAIN = 0` turns it off.
 - **The IK drives a preview**, not the robot directly. The robot moves only on Execute, through MoveIt and Nav2.
 
 ## Limitations
+
+- Whole-body goals: the executor ends with the base within 2 cm of the planned pose in TF. AMCL's next update can
+  then move `map -> base_footprint` by a few centimetres (up to about 10 cm seen), so the hands end that far from
+  the preview. Execute again to correct it.
+- The MuJoCo head camera's depth reads about 15 % short, so the octomap puts the floor at about z = 0.17 m and
+  obstacles closer than they are (see [Manipulation: Known issues](../docs/guides/manipulation.md#known-issues)).
+- The head camera's depth error leaves phantom voxels in free space: everything the camera sees is marked about 15 %
+  closer to it than it is, and the floor as a layer at z = 0.17 m. When the robot later moves into that space, the
+  arms touch them, and plans fail on `'<octomap>'` and an `openarm_*` link (seen with the travel pose). The camera
+  cannot clear them once they are below its view. `ros2 service call /clear_octomap std_srvs/srv/Empty` removes them.
+  (With the head level, `head_servo_joint` = 0, the head camera sees neither the arms nor the body.)
+- A whole-body plan fails (`FAILURE`) when the goal base pose overlaps a map obstacle; the reason is in the
+  `move_group` log (`Found a contact between 'nav2_map' and ...`).
 
 - The base pose comes from odometry (`map -> odom` is a static identity in `nav_mujoco_omnibot.launch.py`, and
   the omni controller runs open loop). The base therefore lands within Nav2's tolerance of the goal as
@@ -117,4 +172,5 @@ an IK base goal runs, the tool publishes `precise_goal_checker` (0.02 m, 0.01 ra
 | `walkie_ik/control_loop.py` | GUI → IK → preview loop, Execute handling |
 | `walkie_ik/world.py` | Prepare the sim's named world for the preview; map extent for the sliders |
 | `walkie_ik/drag_targets.py` | Drag the targets in the preview (copy from `walker_robot/sim/`) |
-| `walkie_ik/ros_bridge.py` | ROS 2 node: `/joint_states`, TF, MoveGroup and NavigateToPose clients |
+| `walkie_hybrid_planner/` | MoveIt pipeline `MonoPi` (colcon package): GPU trajectory optimizer + OMPL fallback, Chula demo; own [README](walkie_hybrid_planner/README.md) |
+| `walkie_ik/ros_bridge.py` | ROS 2 node: `/joint_states`, TF, `/map`; MoveIt (hybrid, MoveGroup, whole-body plan + executor) and NavigateToPose clients |

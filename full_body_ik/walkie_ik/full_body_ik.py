@@ -19,14 +19,26 @@ from .walkie_model import ARM_JOINTS, BASE_JOINTS, JOINT_NAMES, WalkieModel
 # base joints the IK may move, toggled per group: planar position, heading, torso height
 BASE_GROUPS = {"xy": ["x", "y"], "yaw": ["yaw"], "lift": ["lift"]}
 
-# Rest posture of the arms (null-space desired pose), like a chef's: elbows bent 90 deg (joint 4),
-# upper arms ~16 deg out from the body so the elbows sit ~7 cm out (joint 2), forearms forward and
-# ~11 deg inward (joint 3), wrists neutral. The walkie arms are not exact mirror images (both elbows
-# sit 3 cm towards -y at zero), so left and right differ in joints 2 and 3 to give a symmetric pose.
-ARM_REST_POSE = {
-    "q_l1": 0.0, "q_l2": -0.37, "q_l3": 0.28, "q_l4": np.pi / 2, "q_l5": 0.0, "q_l6": 0.0, "q_l7": 0.0,
-    "q_r1": 0.0, "q_r2": 0.14, "q_r3": -0.12, "q_r4": np.pi / 2, "q_r5": 0.0, "q_r6": 0.0, "q_r7": 0.0,
-}
+# The right arm mirrors the left across the robot's x-z plane when joints 1, 2, 3, 5, 6 and 7 are
+# negated and joint 4 (elbow) is kept (checked with the MJCF's forward kinematics).
+MIRROR_SIGNS = (-1, -1, -1, 1, -1, -1, -1)
+
+
+def mirrored_arms(left) -> dict:
+    """{IK joint name: value} for both arms from the left arm's joints 1 to 7; the right arm is its mirror."""
+    pose = {f"q_l{i + 1}": float(q) for i, q in enumerate(left)}
+    pose.update({f"q_r{i + 1}": sign * float(q) for i, (sign, q) in enumerate(zip(MIRROR_SIGNS, left))})
+    return pose
+
+
+# Rest posture of the arms (null-space desired pose of the IK).
+ARM_REST_POSE = mirrored_arms((0.0, -0.4, 0.2, 1.7, 0.06, 0.0, 0.0))
+
+# Arm pose while Nav2 drives the base towards a goal beyond the whole-body radius (ros_bridge.py).
+# The right arm is the mirror except joint 1 (-0.60 instead of -0.69): base_link's collision model
+# has an extra box on the right side only (the column at y -0.115), which the exact mirror's
+# forearm enters by 2 mm, so MoveIt rejects it; -0.63 is the first value that clears it.
+ARM_TRAVEL_POSE = {**mirrored_arms((0.69, -0.25, 0.11, 1.92, 0.0, 0.0, -1.57)), "q_r1": -0.60}
 
 
 @dataclass
@@ -88,7 +100,7 @@ class WalkieIK:
             all_symbols=solve_names,
             joint_limits={n: self.joint_limits[n] for n in solve_names},
             damped_factor=damping,
-            desired_pos=desired,
+            desired_pos=desired if any(gains) else None,     # no pull: plain DLS, no null-space term
             desired_gain=gains,
             orientation_weight=self.ORIENTATION_WEIGHT,
         )
@@ -123,4 +135,4 @@ class WalkieIK:
         return out
 
 
-__all__ = ["ARM_REST_POSE", "BASE_GROUPS", "JOINT_NAMES", "Target", "WalkieIK"]
+__all__ = ["ARM_REST_POSE", "ARM_TRAVEL_POSE", "BASE_GROUPS", "JOINT_NAMES", "Target", "WalkieIK"]

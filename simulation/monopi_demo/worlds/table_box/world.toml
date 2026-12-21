@@ -1,0 +1,12 @@
+# World of the MonoPi demo: one table and one box in front of Walkie.
+schema_version = 1
+default_variant = "default"
+map = "map/map.yaml"
+default_spawn = "origin"
+
+[variants]
+default = "scene.xml"
+
+# X/Y in meters (map frame = MuJoCo world frame), yaw in degrees.
+[spawns]
+origin = [0.0, 0.0, 0.0]
