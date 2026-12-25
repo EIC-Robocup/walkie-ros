@@ -1,0 +1,97 @@
+"""
+Offline tests of GoalIK (no ROS graph):
+
+    pixi run python -m pytest manipulate/monopi/walkie_ik/test/test_goal_ik.py
+"""
+import os
+import sys
+
+import numpy as np
+import pytest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, ".."))
+
+from walkie_ik import WalkieModel  # noqa: E402
+from walkie_ik.goal_ik import GoalIK  # noqa: E402
+
+
+def _scene():
+    try:
+        from ament_index_python.packages import get_package_share_directory
+        return os.path.join(get_package_share_directory("walkie_description"), "mujoco", "scene.xml")
+    except Exception:
+        return os.path.join(HERE, "..", "..", "..", "..", "description", "mujoco", "scene.xml")
+
+
+@pytest.fixture(scope="module")
+def goal():
+    return GoalIK(WalkieModel(_scene()))
+
+
+def _hand_target(goal, state, side):
+    """Pose of openarm_<side>_hand in the world for the state (from the TCP pose and the fixed offset)."""
+    p, R = goal.ik.forward(state)[side]
+    T = np.eye(4)
+    T[:3, :3], T[:3, 3] = R, p
+    T = T @ np.linalg.inv(goal.link_to_tcp(f"openarm_{side}_hand"))
+    return T[:3, :3], T[:3, 3]
+
+
+def _reached(goal, state, side, R, p, link):
+    T = np.eye(4)
+    T[:3, :3], T[:3, 3] = R, p
+    T = T @ goal.link_to_tcp(link)
+    q, Rq = goal.ik.forward(state)[side]
+    rot = np.arccos(np.clip((np.trace(T[:3, :3].T @ Rq) - 1) / 2, -1, 1))
+    return np.linalg.norm(q - T[:3, 3]), rot
+
+
+def test_hand_to_tcp_offset(goal):
+    for side in ("left", "right"):
+        T = goal.link_to_tcp(f"openarm_{side}_hand")
+        np.testing.assert_allclose(T[:3, :3], np.eye(3), atol=1e-9)
+        np.testing.assert_allclose(T[:3, 3], [0, 0, 0.08], atol=1e-9)
+        np.testing.assert_allclose(goal.link_to_tcp(f"openarm_{side}_hand_tcp"), np.eye(4), atol=1e-9)
+    with pytest.raises(ValueError):
+        goal.link_to_tcp("openarm_left_link3")      # a joint in between
+
+
+def test_arm_lift_round_trip(goal):
+    home = dict(goal.walkie.home_state)
+    want = dict(home, lift=home["lift"] - 0.15, q_l1=0.4, q_l2=0.3, q_l4=1.2, q_l6=0.2)
+    R, p = _hand_target(goal, want, "left")
+    r = goal.solve("left_arm_lift", home, [("openarm_left_hand", R, p)])
+    assert r.success, r.message
+    assert r.joint_names == ["lift_joint"] + [f"openarm_left_joint{i}" for i in range(1, 8)]
+    pe, re = _reached(goal, r.state, "left", R, p, "openarm_left_hand")
+    assert pe < 0.006 and re < 0.035
+    assert all(r.state[f"q_r{i}"] == home[f"q_r{i}"] for i in range(1, 8))   # other arm untouched
+    assert (r.state["x"], r.state["y"], r.state["yaw"]) == (0.0, 0.0, 0.0)
+
+
+def test_arm_only_keeps_lift(goal):
+    home = dict(goal.walkie.home_state)
+    want = dict(home, q_r1=-0.3, q_r4=1.0)
+    R, p = _hand_target(goal, want, "right")
+    r = goal.solve("right_arm", home, [("openarm_right_hand", R, p)])
+    assert r.success, r.message
+    assert r.state["lift"] == home["lift"]
+    assert "lift_joint" not in r.joint_names
+
+
+def test_rejects_wrong_hand_and_group(goal):
+    home = dict(goal.walkie.home_state)
+    R, p = _hand_target(goal, home, "right")
+    assert not goal.solve("left_arm", home, [("openarm_right_hand", R, p)]).success
+    assert not goal.solve("left_gripper", home, [("openarm_left_hand", R, p)]).success
+
+
+def test_whole_body_moves_base(goal):
+    home = dict(goal.walkie.home_state)
+    R, p = _hand_target(goal, home, "left")
+    p = p + np.array([0.6, 0.3, 0.0])               # beyond the arm's reach from where the base stands
+    r = goal.solve("whole_body", home, [("openarm_left_hand", R, p)])
+    assert r.success, r.message
+    assert r.joint_names[:3] == ["virtual_joint/x", "virtual_joint/y", "virtual_joint/theta"]
+    assert np.hypot(r.positions[0], r.positions[1]) > 0.2

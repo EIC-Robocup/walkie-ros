@@ -15,6 +15,7 @@
   <exec_depend>robot_bringup</exec_depend>
   <exec_depend>walkie_description</exec_depend>
   <exec_depend>walkie_hybrid_planner</exec_depend>
+  <exec_depend>walkie_ik</exec_depend>
   <exec_depend>control_msgs</exec_depend>
   <exec_depend>geometry_msgs</exec_depend>
   <exec_depend>interactive_markers</exec_depend>

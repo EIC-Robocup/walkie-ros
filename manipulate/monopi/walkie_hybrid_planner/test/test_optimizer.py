@@ -1,8 +1,8 @@
 """Offline checks of the optimizer (no ROS graph): the model loads from move_group's URDF, the scene field
 matches a box, and both stages find a path around a table. Skipped without PyTorch (the package's venv).
 
-    PYTHONPATH=full_body_ik/walkie_hybrid_planner/.venv/lib/python3.12/site-packages \
-        pixi run python -m pytest full_body_ik/walkie_hybrid_planner/test/test_optimizer.py
+    PYTHONPATH=manipulate/monopi/walkie_hybrid_planner/.venv/lib/python3.12/site-packages \
+        pixi run python -m pytest manipulate/monopi/walkie_hybrid_planner/test/test_optimizer.py
 """
 import math
 import os

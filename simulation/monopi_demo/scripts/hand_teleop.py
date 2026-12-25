@@ -2,7 +2,7 @@
 """
 Hand and base markers of the MonoPi demo: drag a goal in RViz, then Plan & Execute.
 
-IK: full_body_ik's null-space DLS solver (walkie_ik.WalkieIK, the one of run_full_body_ik.py), then two plainer
+IK: the null-space DLS solver of package walkie_ik (walkie_ik.WalkieIK), then two plainer
 DLS solvers if it stops short of the target (walkie_ik/cascade.py): base x/y/yaw,
 lift and arm joints in one damped-least-squares problem; the base is damped harder (the arms do the work
 first), the arms drift toward ARM_REST_POSE and the base toward where it is now in the null space, joint limits
@@ -36,7 +36,6 @@ which joint is at its limit. Plan & Execute refuses orange and red goals and log
 """
 import math
 import os
-import sys
 import threading
 
 import numpy as np
@@ -63,15 +62,9 @@ from tf2_ros import Buffer, TransformException, TransformListener
 from visualization_msgs.msg import InteractiveMarker, InteractiveMarkerControl, InteractiveMarkerFeedback, Marker, \
     MarkerArray
 
-# walkie_ik is a folder of the repository, not a ROS package. The installed script is a symlink into the source tree
-# (pixi run build uses --symlink-install), so the repository root is three folders up from the real file.
-_FULL_BODY_IK = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "..", "full_body_ik")
-if not os.path.isdir(os.path.join(_FULL_BODY_IK, "walkie_ik")):
-    sys.exit("hand_teleop: full_body_ik/walkie_ik not found; build the workspace with pixi run build (--symlink-install)")
-sys.path.insert(0, _FULL_BODY_IK)
-from walkie_ik import Target, WalkieModel, rotations  # noqa: E402
-from walkie_ik.cascade import NAMES as SOLVERS, CascadeIK  # noqa: E402
-from walkie_ik.walkie_model import ARM_JOINTS, WALKIE_JOINTS  # noqa: E402
+from walkie_ik import Target, WalkieModel, rotations
+from walkie_ik.cascade import NAMES as SOLVERS, CascadeIK
+from walkie_ik.walkie_model import ARM_JOINTS, WALKIE_JOINTS
 
 MAP = "map"
 SIDES = ("right", "left")

@@ -7,7 +7,7 @@ Start it next to move_group (any order): it reads move_group's robot_description
 (the first start takes minutes, later starts reuse PyTorch's kernel cache). Until it is ready, and whenever it
 is not running, the pipeline plans with its OMPL fallback.
 
-PyTorch comes from this package's venv (full_body_ik/walkie_hybrid_planner/.venv, see README.md), found next to
+PyTorch comes from this package's venv (manipulate/monopi/walkie_hybrid_planner/.venv, see README.md), found next to
 the source of this file (colcon build --symlink-install) or at $WALKIE_HYBRID_VENV.
 """
 import os

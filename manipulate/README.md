@@ -8,6 +8,9 @@ This package contains the commander node for controlling the left arm. It likely
 ### [left_arm_moveit_config](./left_arm_moveit_config)
 This package contains the MoveIt 2 configuration files for the left arm. This includes the SRDF, kinematics configuration, joint limits, and launch files for bringing up the MoveIt planning pipeline.
 
+### [monopi](./monopi)
+MonoPi: the MoveIt planning pipeline `MonoPi` (GPU trajectory optimizer with OMPL fallback, package `walkie_hybrid_planner`) and its goal IK (package `walkie_ik`). The bimanual commander uses both with `use_monopi:=true`.
+
 ### [my_robot_interfaces](./my_robot_interfaces)
 This package defines custom interfaces (messages, services, actions) used by the manipulation packages. It ensures consistent communication types between nodes.
 

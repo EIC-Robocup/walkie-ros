@@ -229,6 +229,7 @@ expose them.
 | `execute_plan_group` | empty | Group whose stored plan `/execute_stored_plan` runs |
 | `gripper_speed` | `0.1` from the launch file (`1.0` in code) | Gripper ramp speed; `<= 0` disables the ramp |
 | `grasp_scene_action` | `none` | `grasp`, `place`, or `none`, see [Grippers](#grippers) |
+| `use_monopi` | `false` (launch argument of the same name) | Plan with the [MonoPi pipeline](#with-the-walkie_hybrid-pipeline) and its goal IK, falling back to the old planning |
 
 ??? info "Planning-scene parameters"
     | Parameter | Default | Meaning |
@@ -620,8 +621,6 @@ Send a `moveit_msgs/action/HybridPlanner` goal to `/run_hybrid_planning`:
   `MotionPlanRequest` with `group_name: both_arms_lift`,
   `pipeline_id: ompl`, goal constraints, planning time and scaling.
 
-The full-body IK tool (`full_body_ik/run_full_body_ik.py`) sends its arm and
-lift goals this way; `--no-hybrid` sends them to `move_group` instead.
 `move_group` and its RViz panel keep working as before.
 
 ??? info "How the hybrid planning nodes are wired"
@@ -686,11 +685,9 @@ therefore starts `whole_body_executor`, which runs the planned trajectory.
 2. Execute: send the `planned_trajectory` as a `moveit_msgs/action/ExecuteTrajectory`
    goal to `/whole_body_executor/execute_trajectory`.
 
-The full-body IK tool does both when the base has to move. Base goals within
-0.75 m go straight to a whole-body plan. Farther goals first go to Nav2, which
-drives to a free point 0.5 m from the goal while the arms move to a travel pose;
-the whole-body plan runs from there.
-See [`full_body_ik/README.md`](https://github.com/EIC-Robocup-2026/walkie-ros/blob/main/full_body_ik/README.md).
+The interactive MonoPi demo (`walkie_monopi_demo`, see
+[With the MonoPi pipeline](#with-the-walkie_hybrid-pipeline)) plans
+`whole_body` goals this way.
 
 ??? info "How whole_body_executor runs a trajectory"
     One trajectory clock drives both parts:
@@ -711,15 +708,11 @@ See [`full_body_ik/README.md`](https://github.com/EIC-Robocup-2026/walkie-ros/bl
     error); it fails 5 s after the trajectory's end otherwise. Parameters are at
     the top of `scripts/whole_body_executor.py`.
 
-    Collisions are MoveIt's. Before each whole-body plan, the IK tool adds the
-    occupied Nav2 map cells around the base's path to the planning scene, as
-    0.05 to 0.45 m high boxes (collision object `nav2_map`), and checks the base
-    links against those instead of the octomap: the camera's floor voxels touch
-    the wheels. The lift, arms and head are checked against the octomap.
+    Collisions are MoveIt's: the executor does not check them again.
 
 ### With the MonoPi pipeline { #with-the-walkie_hybrid-pipeline }
 
-The package `walkie_hybrid_planner` (in `full_body_ik/`) adds the planning
+The package `walkie_hybrid_planner` (in `manipulate/monopi/`) adds the planning
 pipeline `MonoPi`: a GPU trajectory optimizer proposes the path, MoveIt
 checks it against the planning scene, and OMPL RRT-Connect (the `ompl`
 pipeline's settings) plans whatever the optimizer does not solve. The default
@@ -756,9 +749,23 @@ pixi run ros2 launch walkie_monopi_demo monopi_demo.launch.py
 
 The optimizer needs an NVIDIA GPU and the package's own PyTorch venv (one-time
 setup), and its first start compiles for a few minutes; until it is ready,
-every request goes to OMPL. Setup, the real robot, parameters and how it works:
-[`full_body_ik/walkie_hybrid_planner/README.md`](https://github.com/EIC-Robocup-2026/walkie-ros/blob/main/full_body_ik/walkie_hybrid_planner/README.md).
-The full-body IK tool uses it with `--pipeline MonoPi`.
+every request goes to OMPL. Setup, parameters and how it works:
+[`manipulate/monopi/walkie_hybrid_planner/README.md`](https://github.com/EIC-Robocup-2026/walkie-ros/blob/main/manipulate/monopi/walkie_hybrid_planner/README.md).
+
+The commander uses MonoPi when it is started with `use_monopi:=true`
+(MoveIt must be started with `moveit_hybrid.launch.py`):
+
+```bash
+pixi run ros2 launch openarm_bimanual_commander_cpp commander.launch.py use_monopi:=true
+```
+
+This also starts the goal IK `monopi_ik_server` (package `walkie_ik`, service
+`/monopi_ik/solve`: null-space DLS, collision-checked with
+`/check_state_validity`). Joint and named goals then use pipeline `MonoPi`;
+single-arm pose goals are solved by the goal IK into a `MonoPi` joint goal.
+A goal that fails either step falls back to the old pose target with the
+default pipeline. The real-robot steps are in
+[`manipulate/monopi/README.md`](https://github.com/EIC-Robocup-2026/walkie-ros/blob/main/manipulate/monopi/README.md).
 
 ## Known issues
 

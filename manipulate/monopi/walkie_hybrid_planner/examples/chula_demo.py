@@ -3,7 +3,7 @@
 Chula PAT14-6 demo of the MoveIt pipeline MonoPi: whole-body plans (base + lift + both arms, SRDF group
 whole_body) to the water bottle on the kitchen table and back, executed by whole_body_executor in MuJoCo.
 
-Four terminals, from the repository root (see full_body_ik/walkie_hybrid_planner/README.md):
+Four terminals, from the repository root (see manipulate/monopi/walkie_hybrid_planner/README.md):
 
     pixi run ros2 run rmw_zenoh_cpp rmw_zenohd
     pixi run ros2 launch robot_bringup nav_mujoco_omnibot.launch.py world:=chula_pat14_6 spawn_pose:="2.4 -6.6 180"
@@ -24,7 +24,7 @@ Planning scene (--scene):
            perfect perception.
   sensors  what the robot would have: before each plan the Nav2 map's occupied cells near the robot become the
            collision object nav2_map (0.05 to 0.45 m high) and the base links ignore the octomap (the head camera's
-           octomap covers the arms' workspace), as full_body_ik's whole-body execute does. The Nav2 map has no
+           octomap covers the arms' workspace), as the old full_body_ik tool did. The Nav2 map has no
            kitchen furniture and the octomap sees only what the head camera saw, so the robot can hit stools.
 """
 import argparse
@@ -53,7 +53,7 @@ from tf2_ros import Buffer, TransformListener
 GROUP = "whole_body"
 BASE = "virtual_joint"
 ARM = {s: [f"openarm_{s}_joint{i}" for i in range(1, 8)] for s in ("left", "right")}
-# travel pose (full_body_ik's ARM_TRAVEL_POSE): arms folded in front of the body
+# travel pose (walkie_ik's ARM_TRAVEL_POSE): arms folded in front of the body
 TRAVEL = {"left": [0.69, -0.25, 0.11, 1.92, 0.0, 0.0, -1.57], "right": [-0.60, 0.25, -0.11, 1.92, 0.0, 0.0, 1.57]}
 LEFT_STANDBY = [0.6458, 0.0, 0.0, 2.0769, 0.0, 0.0, -1.5708]
 # pre-grasp of the water bottle (task_water_bottle_1 at x 0.94, y -5.57) with the right hand, from the side of the

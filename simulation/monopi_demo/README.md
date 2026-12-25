@@ -6,7 +6,7 @@ motion around whatever the head camera sees.
 
 `MonoPi` is a MoveIt planning pipeline: a GPU optimizer proposes a smooth path, MoveIt checks it, and OMPL plans
 whatever the optimizer cannot solve. How it works:
-[walkie_hybrid_planner](../../full_body_ik/walkie_hybrid_planner/README.md).
+[walkie_hybrid_planner](../../manipulate/monopi/walkie_hybrid_planner/README.md).
 
 ## Set up (once)
 
@@ -15,7 +15,7 @@ repository root:
 
 ```bash
 pixi run build-pkg walkie_hybrid_planner walkie_monopi_demo robot_bringup openarm_bimanual_moveit_config
-cd full_body_ik/walkie_hybrid_planner
+cd manipulate/monopi/walkie_hybrid_planner
 pixi run uv venv --python python3.12 --system-site-packages && pixi run uv sync   # PyTorch, about 6.6 GB
 cd -
 ```
@@ -138,7 +138,7 @@ MoveIt only knows obstacles the head camera has seen, and ignores anything withi
 | File | |
 |---|---|
 | `launch/monopi_demo.launch.py` | Starts the simulation, localization from ground truth, MoveIt with MonoPi, and RViz |
-| `scripts/hand_teleop.py` | The markers. Goals come from the DLS IK in `full_body_ik/walkie_ik`: null-space DLS, then two plainer solvers if it stops short (`cascade.py`) |
+| `scripts/hand_teleop.py` | The markers. Goals come from the DLS IK of package `walkie_ik` (`manipulate/monopi/walkie_ik`): null-space DLS, then two plainer solvers if it stops short (`cascade.py`) |
 | `scripts/base_trajectory_controller.py` | Drives the base along `whole_body` trajectories on `/cmd_vel` |
 | `scripts/ground_filter.py` | Removes the floor and the robot from the camera cloud before MoveIt's octomap |
 | `config/move_group.yaml` | MoveIt parameters of the demo: base controller, base speed limits, octomap |

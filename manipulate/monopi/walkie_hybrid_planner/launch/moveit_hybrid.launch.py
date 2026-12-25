@@ -21,6 +21,7 @@ import xml.etree.ElementTree as ET
 
 import yaml
 from ament_index_python.packages import get_package_share_directory
+from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, LogInfo
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
@@ -121,21 +122,26 @@ def generate_launch_description():
 
     module.Node = node
     module._make_nodes = nodes_with_context
-    ld = module.generate_launch_description()
-    ld.add_action(DeclareLaunchArgument("start_optimizer", default_value="true",
-                                        description="start hybrid_optimizer_server (the GPU side of MonoPi)"))
-    ld.add_action(DeclareLaunchArgument("optimizer_device", default_value="cuda", description="cuda or cpu"))
-    ld.add_action(DeclareLaunchArgument("default_pipeline", default_value="ompl",
-                                        description="pipeline of requests without pipeline_id (ompl or MonoPi)"))
-    ld.add_action(DeclareLaunchArgument("rviz_config", default_value="",
-                                        description="RViz config file (empty: moveit_only's moveit.rviz)"))
-    ld.add_action(DeclareLaunchArgument("move_group_params", default_value="",
-                                        description="YAML file merged into move_group's parameters (empty: none)"))
-    ld.add_action(LogInfo(msg=f"MoveIt pipelines: the moveit_only ones + '{PIPELINE}' (walkie_hybrid_planner)"))
-    ld.add_action(IncludeLaunchDescription(
-        PythonLaunchDescriptionSource(os.path.join(get_package_share_directory("walkie_hybrid_planner"), "launch",
-                                                   "hybrid_optimizer.launch.py")),
-        launch_arguments={"device": LaunchConfiguration("optimizer_device")}.items(),
-        condition=IfCondition(LaunchConfiguration("start_optimizer")),
-    ))
-    return ld
+    # The extra arguments come first: moveit_only's OpaqueFunction reads default_pipeline and the others, and runs
+    # where it stands in the description, before any argument declared after it.
+    extra_args = [
+        DeclareLaunchArgument("start_optimizer", default_value="true",
+                              description="start hybrid_optimizer_server (the GPU side of MonoPi)"),
+        DeclareLaunchArgument("optimizer_device", default_value="cuda", description="cuda or cpu"),
+        DeclareLaunchArgument("default_pipeline", default_value="ompl",
+                              description="pipeline of requests without pipeline_id (ompl or MonoPi)"),
+        DeclareLaunchArgument("rviz_config", default_value="",
+                              description="RViz config file (empty: moveit_only's moveit.rviz)"),
+        DeclareLaunchArgument("move_group_params", default_value="",
+                              description="YAML file merged into move_group's parameters (empty: none)"),
+    ]
+    moveit_only = module.generate_launch_description()
+    return LaunchDescription(extra_args + list(moveit_only.entities) + [
+        LogInfo(msg=f"MoveIt pipelines: the moveit_only ones + '{PIPELINE}' (walkie_hybrid_planner)"),
+        IncludeLaunchDescription(
+            PythonLaunchDescriptionSource(os.path.join(get_package_share_directory("walkie_hybrid_planner"),
+                                                       "launch", "hybrid_optimizer.launch.py")),
+            launch_arguments={"device": LaunchConfiguration("optimizer_device")}.items(),
+            condition=IfCondition(LaunchConfiguration("start_optimizer")),
+        ),
+    ])

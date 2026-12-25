@@ -2,8 +2,9 @@
 
 A MoveIt planning pipeline for Walkie's whole-body motions (base + lift + both arms, or any smaller group).
 A GPU trajectory optimizer proposes smooth paths first; MoveIt checks them against its full planning scene;
-OMPL RRT-Connect (the `ompl` pipeline, as the commander uses it today) plans whatever the optimizer does not
-solve. Callers switch to it by setting `pipeline_id` to `MonoPi`; nothing else changes.
+OMPL RRT-Connect (the `ompl` pipeline, the commander's default planner) plans whatever the optimizer does not
+solve. Callers switch to it by setting `pipeline_id` to `MonoPi`; nothing else changes. It is one of the two
+packages of [MonoPi](../README.md); the other, [walkie_ik](../walkie_ik/README.md), picks goal configurations.
 
 ```
 move_group request (pipeline_id: MonoPi)
@@ -28,12 +29,12 @@ From the repository root:
 
 ```bash
 pixi run build-pkg walkie_hybrid_planner
-cd full_body_ik/walkie_hybrid_planner
+cd manipulate/monopi/walkie_hybrid_planner
 pixi run uv venv --python python3.12 --system-site-packages && pixi run uv sync   # PyTorch 2.9.1 (CUDA 12.8), about 6.6 GB
 cd -
 ```
 
-The venv (`full_body_ik/walkie_hybrid_planner/.venv`, git-ignored) holds only PyTorch; ROS and numpy come
+The venv (`manipulate/monopi/walkie_hybrid_planner/.venv`, git-ignored) holds only PyTorch; ROS and numpy come
 from pixi through `--system-site-packages`. Nothing is installed into the pixi environment. It needs an NVIDIA
 GPU with a recent driver; `optimizer_device:=cpu` works but plans take seconds, so most requests then time out
 into the OMPL fallback.
@@ -44,7 +45,7 @@ the server logs `ready`, every request goes to the OMPL fallback.
 
 ## Try it by hand (MuJoCo)
 
-[simulation/monopi_demo](../../simulation/monopi_demo/README.md): drag Walkie's hands and base in RViz in front of a table
+[simulation/monopi_demo](../../../simulation/monopi_demo/README.md): drag Walkie's hands and base in RViz in front of a table
 with a box, and let `MonoPi` plan the motion.
 
 ## Run the Chula PAT14-6 demo (MuJoCo)
@@ -122,14 +123,15 @@ behaves exactly as before.
 | Caller | Change |
 |---|---|
 | `MoveGroup` action / `MotionPlanRequest` | `req.pipeline_id = "MonoPi"` |
-| C++ `MoveGroupInterface` (e.g. the commander) | `group.setPlanningPipelineId("MonoPi");` |
-| `full_body_ik/run_full_body_ik.py` | `--pipeline MonoPi` |
+| C++ `MoveGroupInterface` | `group.setPlanningPipelineId("MonoPi");` |
+| The commander (`openarm_bimanual_commander_cpp`) | `commander.launch.py use_monopi:=true` (see [MonoPi](../README.md)) |
 | RViz MotionPlanning panel | Planning library: `MonoPi` |
 
 What the pipeline does with a request:
 
 - **Joint-space goals** (one goal constraint set with joint constraints only) go to the optimizer. The
-  commander's goals already are joint goals (its IK picks the goal configuration), as are `full_body_ik`'s.
+  commander with `use_monopi` sends joint goals: its pose goals get a goal configuration from
+  [walkie_ik](../walkie_ik/README.md) first.
 - **Pose goals and other constraints** go straight to OMPL.
 - **`planner_id`** (for example `RRTConnect`) is passed on to the OMPL fallback, which uses the `ompl` pipeline's
   `ompl_planning.yaml`. With an empty `planner_id`, OMPL uses the group's default planner.
@@ -141,10 +143,10 @@ What the pipeline does with a request:
 - **Allowed planning time** is shared: the optimizer gets at most `optimizer_timeout` (2 s), OMPL gets the rest
   (at least 1 s).
 
-For the commander, switching means one line in its planning setup; its goal selection (arm-only IK, full-body
-IK, sampled base poses), its workspace boxes, retries and spin check stay as they are. Each of its goals then
-first tries the optimizer and falls back to the same RRT-Connect it uses now. This is the configuration the
-benchmark called "Hybrid + commander fallback".
+The bottle-pick benchmark ran a whole-body commander (branch `feat/sim-bottle-pick`: arm-only IK, full-body
+IK, sampled base poses, workspace boxes, retries and a spin check) with each goal going to this pipeline first:
+the configuration it calls "Hybrid + commander fallback". The commander in this repository
+(`openarm_bimanual_commander_cpp`) uses the pipeline with `use_monopi:=true`; see [MonoPi](../README.md).
 
 ## On the real robot
 
@@ -154,7 +156,8 @@ benchmark called "Hybrid + commander fallback".
    localization running), as with OMPL. In the robot frame (the real robot's default) the base is fixed and the
    pipeline plans the lift and arms only.
 3. **Launch.** `pixi run ros2 launch walkie_hybrid_planner moveit_hybrid.launch.py hardware_type:=real_robot`
-   (plus the arguments you pass to `moveit_only.launch.py` today), then select the pipeline in the caller.
+   (plus the arguments you pass to `moveit_only.launch.py` today), then select the pipeline in the caller. The
+   steps with the commander: [MonoPi: on the real robot](../README.md#on-the-real-robot).
 4. **Safety.** Every optimizer path passes MoveIt's own collision check against the full planning scene
    (collision objects and octomap, with the allowed collision matrix) at 1.5 cm steps, then the same
    time parameterization and `ValidateSolution` adapter as OMPL plans. The optimizer's own collision model
@@ -255,6 +258,7 @@ optimizer's own clearance check), `region_margin` (1.3 m, distance field), `spee
 |---|---|
 | `src/hybrid_planner.cpp` | MoveIt plugin `walkie_hybrid_planner/HybridPlanner` |
 | `srv/OptimizePath.srv` | Plugin <-> optimizer request |
+| `srv/SolveIK.srv` | Goal IK request of [walkie_ik](../walkie_ik/README.md)'s `monopi_ik_server` (defined here, so `walkie_ik` can keep its Python module name) |
 | `walkie_hybrid_optimizer/server.py` | Optimizer node: model, scene, warm-up, service |
 | `walkie_hybrid_optimizer/optimizer.py` | Trajectory optimizer, seeds (route, hand paths, IK), cascade |
 | `walkie_hybrid_optimizer/model.py` | Kinematics, collision spheres, distances on the GPU |
@@ -265,5 +269,5 @@ optimizer's own clearance check), `region_margin` (1.3 m, distance field), `spee
 | `launch/hybrid_optimizer.launch.py` | Optimizer alone |
 | `examples/chula_demo.py` | Chula PAT14-6 demo |
 | `scripts/ground_truth_localization.py` | Simulation only: TF `map` -> `odom` from MuJoCo's ground truth |
-| `test/test_optimizer.py` | Offline tests (`PYTHONPATH=full_body_ik/walkie_hybrid_planner/.venv/lib/python3.12/site-packages pixi run python -m pytest full_body_ik/walkie_hybrid_planner/test`) |
+| `test/test_optimizer.py` | Offline tests (`PYTHONPATH=manipulate/monopi/walkie_hybrid_planner/.venv/lib/python3.12/site-packages pixi run python -m pytest manipulate/monopi/walkie_hybrid_planner/test`) |
 | `pyproject.toml`, `uv.lock` | The venv's PyTorch |
