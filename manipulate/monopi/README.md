@@ -40,25 +40,97 @@ Other parameters: `monopi_pipeline` (`MonoPi`), `monopi_ik_service` (`/monopi_ik
 
 ## On the real robot
 
-Simulation only so far: none of this has run on the robot yet.
+Drag Walkie's hands and base in RViz, and MonoPi plans and runs the motion. One person drives; **a second person stays
+at the power switch**.
 
-1. **Once:** create the optimizer's PyTorch venv ([walkie_hybrid_planner: Set up](walkie_hybrid_planner/README.md#set-up-once));
-   the robot computer needs an NVIDIA GPU. Build: `pixi run build-pkg walkie_hybrid_planner walkie_ik openarm_bimanual_commander_cpp`.
-2. **Bring up the robot** as usual ([Real Robot](../../docs/guides/real-robot.md#bringup-order)), but in step 5
-   start `moveit_hybrid.launch.py hardware_type:=real_robot` instead of `moveit_only.launch.py` (with the same
-   `right_joint2_fixed` value), and in step 6 add `use_monopi:=true` to the commander.
-3. **Wait for the optimizer** to log `ready` (first start: a few minutes of GPU compiling, cached afterwards).
-   Until then every request falls back to RRT-Connect, which is safe.
-4. **First motions:** small pose changes near the current hand pose, one arm, with someone at the power switch.
-   The commander executes at full speed (its velocity scaling is fixed at 1.0), as it does with OMPL.
+> **Before you start, know what does not stop by itself:**
+> - **The base** does not go through Nav2's collision monitor, so it does not stop for people.
+> - **The lift** keeps going to its target when a motion is stopped, and always moves at its own 3 cm/s.
 
-On the real robot MoveIt plans in the robot frame (no map frame): the base is fixed, and MonoPi plans the lift
-and arms. Whole-body plans need `map_frame:=map` and Nav2 localization.
+### 1. Set up (once)
 
-**Hand and base markers as in the demo:** start
-`pixi run ros2 launch walkie_monopi_demo monopi_robot.launch.py` instead of `moveit_hybrid.launch.py`. It plans in the
-`odom` frame, so whole-body motions work without Nav2, at 10 % speed by default. See
-[the demo's README](../../simulation/monopi_demo/README.md#on-the-real-robot).
+Run everything on the robot computer, which needs an NVIDIA GPU, from the root of a built workspace
+([Getting Started](../../docs/getting-started.md)).
+
+1. Set up the [CAN and USB devices](../../docs/guides/real-robot.md#device-setup), the
+   [ZED camera](../../docs/guides/real-robot.md#zed-setup) and the
+   [lift's Python environment](../../docs/guides/real-robot.md#python-environment).
+2. Build MonoPi and create its PyTorch environment (about 6.6 GB):
+
+   ```bash
+   pixi run build-pkg walkie_hybrid_planner walkie_ik openarm_bimanual_moveit_config walkie_monopi_demo
+   cd manipulate/monopi/walkie_hybrid_planner
+   pixi run uv venv --python python3.12 --system-site-packages && pixi run uv sync
+   cd -
+   ```
+
+### 2. Start the robot
+
+Clear the space around Walkie: **the lift moves as soon as terminal 2 starts, and the arms move in terminal 3.** Use one
+terminal per command, and run `export ROS_DOMAIN_ID=23` in each one first.
+
+| Terminal | Command | Continue when |
+|---|---|---|
+| 1 | `pixi run ros2 run rmw_zenoh_cpp rmw_zenohd` | It keeps running |
+| 2 | `pixi run ros2 launch robot_bringup lift_homing.launch.py` | The log says `Homing Successful` |
+| 3 | `pixi run ros2 launch robot_bringup real_omnibot.launch.py` | The arms are in their home pose |
+| 4 | `pixi run ros2 launch walkie_monopi_demo monopi_robot.launch.py` | The log says `hybrid_optimizer_server ... ready` (a few minutes the first time) |
+
+- Do not start `moveit_only.launch.py` or `moveit_hybrid.launch.py` as well: terminal 4 replaces them. Nav2 is not needed.
+- Over SSH, also run `export DISPLAY=:0` in terminals 3 and 4, so that RViz opens on the robot's screen.
+- **Left arm broken?** Tie it up clear of the base and the lift, then add `arms:=right` in terminal 4. MonoPi then ignores
+  the left arm completely, so nothing keeps the robot from hitting it.
+
+### 3. Move it
+
+1. In the RViz window of terminal 4, drag the arrows on a hand a few centimetres.
+2. Look at the ghost robot: **green** is ready, **orange** would collide, **red** is out of reach (the text says why).
+3. Right-click the blue sphere on the hand and choose **Plan only**. RViz loops the path; nothing moves yet.
+4. If the path looks safe, right-click again and choose **Execute plan**.
+
+**Plan & Execute** does both at once. Use these menus, not the buttons of the MotionPlanning panel. The other entries
+choose what may move:
+
+| Menu entry | Moves |
+|---|---|
+| Mode: arm + lift (default) | Arm and lift |
+| Mode: whole body | Arm, lift and wheels |
+| Mode: arm only (with `arms:=right` or `left`) | Arm |
+
+In every mode, dragging the disc on the floor also moves the base.
+
+### 4. Go faster
+
+Arms and base run at 10 % by default. Restart terminal 4 with a higher `speed` once the motions look right:
+
+```bash
+pixi run ros2 launch walkie_monopi_demo monopi_robot.launch.py speed:=0.3     # up to 1.0
+```
+
+### If something goes wrong
+
+| What you see | What to do |
+|---|---|
+| Red text `NO MOTOR FEEDBACK` | The listed motors do not answer. Check the arm's power and CAN cables, then restart terminals 3 and 4 |
+| A motion stops, and terminal 4 names `<octomap>` and an `openarm_` link | Is there an obstacle? If not, the camera saw the arm itself: run `pixi run ros2 service call /clear_octomap std_srvs/srv/Empty`. If it happens again, restart terminal 4 with `self_margin:=0.12` |
+| No markers in RViz | Look for `hand_teleop.py ... process has died` in terminal 4, and restart it |
+| `Execute plan` is refused | The robot moved, or something is in the way. Choose **Plan only** again |
+
+All launch arguments: [the demo's README](../../simulation/monopi_demo/README.md#on-the-real-robot).
+
+**Tested so far:** an earlier version ran on the robot with the right arm only. The current `speed`, **Plan only** and
+`self_margin` have been tested with a fake robot.
+
+### Use it from the commander instead
+
+For programs that call the commander's actions. Not tested on the robot yet.
+
+1. In terminal 4, start `pixi run ros2 launch walkie_hybrid_planner moveit_hybrid.launch.py hardware_type:=real_robot`
+   instead (with the same `right_joint2_fixed` value as in terminal 3).
+2. In a fifth terminal: `pixi run ros2 launch openarm_bimanual_commander_cpp commander.launch.py use_monopi:=true`.
+
+**The commander runs at full speed.** Start with small moves of one arm. Until the optimizer is ready, OMPL plans
+everything. MoveIt then plans in the robot frame: the base stays, and MonoPi moves the lift and arms.
 
 ## Known limits
 

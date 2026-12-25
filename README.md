@@ -41,3 +41,7 @@ Drag Walkie's hands and base in RViz and watch the MonoPi planner move it around
 pixi run ros2 run rmw_zenoh_cpp rmw_zenohd                        # terminal 1
 pixi run ros2 launch walkie_monopi_demo monopi_demo.launch.py     # terminal 2
 ```
+
+### On the real robot
+
+The same markers move the real Walkie. Follow the step-by-step guide in [manipulate/monopi](manipulate/monopi/README.md#on-the-real-robot): it covers setup, safety and the start order.

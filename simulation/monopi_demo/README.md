@@ -92,21 +92,9 @@ If a motion fails or stops, the markers stay where you put them, so you can choo
 
 ## On the real robot
 
-`monopi_robot.launch.py` gives the same RViz markers, menu and modes on the real robot. An earlier version ran
-on the real robot with the right arm only; the current `speed`, Plan only and `self_margin` were tested with a fake robot.
-Start `Zenoh`, lift homing and `real_omnibot.launch.py` first
-([Real Robot](../../docs/guides/real-robot.md#bringup-order)), but not `moveit_only.launch.py` or
-`moveit_hybrid.launch.py`: this launch replaces them. Then:
-
-```bash
-export ROS_DOMAIN_ID=23
-pixi run build-pkg walkie_monopi_demo                              # once
-pixi run ros2 launch walkie_monopi_demo monopi_robot.launch.py
-```
-
-**Keep someone at the power switch.** In whole body mode, or when you drag the base marker, the wheels turn, and those
-commands do not pass Nav2's collision monitor: nothing stops the base for people or obstacles the head camera does not
-see. Start with **Mode: arm + lift** and moves of a few centimetres.
+`monopi_robot.launch.py` gives the same RViz markers, menu and modes on the real robot. **Follow the steps in
+[MonoPi: On the real robot](../../manipulate/monopi/README.md#on-the-real-robot)**; this section lists the launch arguments
+and details.
 
 | Argument | Default | |
 |---|---|---|
