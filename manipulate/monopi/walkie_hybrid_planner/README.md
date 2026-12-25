@@ -110,7 +110,8 @@ pipeline `MonoPi` added to `move_group` and the optimizer started next to it. Wi
 `default_pipeline` (`ompl`; the pipeline of requests without `pipeline_id`, which RViz preselects; set
 `MonoPi` to make it the default), `rviz_config` (empty: `moveit_only`'s `moveit.rviz`) and
 `move_group_params` (empty; a YAML file merged into `move_group`'s parameters, dicts merged and lists extended,
-for example a scene's extra controllers). To run the
+for example a scene's extra controllers) and `ignore_arm` (`none`; `left` or `right` leaves a broken arm out of the
+groups, controllers and collision checks of MoveIt and the optimizer, so nothing keeps the robot from hitting it). To run the
 optimizer separately (for example to restart it): `ros2 launch walkie_hybrid_planner hybrid_optimizer.launch.py`
 with `start_optimizer:=false` on the MoveIt launch.
 

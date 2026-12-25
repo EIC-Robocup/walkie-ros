@@ -33,6 +33,8 @@ plans everything.
 
 Do not run it together with Nav2: both would publish `map` -> `odom`.
 
+To use the same markers on the real robot, see [On the real robot](#on-the-real-robot).
+
 ## Your first motion
 
 1. In RViz, find the marker on the **right hand**. The hand starts below the tabletop, so drag the **up arrow** first.
@@ -80,11 +82,58 @@ the base where you put it until **Reset to current**.
 | Right-click menu | What it does |
 |---|---|
 | Plan & Execute | Plans to the goal and runs it. Refuses orange and red goals |
+| Plan only | Plans without moving. RViz loops the path. Dragging a marker, changing the mode or Reset drops the plan |
+| Execute plan | Runs the path of the last Plan only. Refuses if the robot has moved since or something is in the way now, and stops if something gets in the way |
 | Reset to current | Puts the markers back on the robot |
 | Mode: arm + lift | Default. A hand goal moves the arm and the lift; the base stays |
 | Mode: whole body | A hand goal may also move the base to get there |
 
 If a motion fails or stops, the markers stay where you put them, so you can choose Plan & Execute again.
+
+## On the real robot
+
+`monopi_robot.launch.py` gives the same RViz markers, menu and modes on the real robot. An earlier version ran
+on the real robot with the right arm only; the current `speed`, Plan only and `self_margin` were tested with a fake robot.
+Start `Zenoh`, lift homing and `real_omnibot.launch.py` first
+([Real Robot](../../docs/guides/real-robot.md#bringup-order)), but not `moveit_only.launch.py` or
+`moveit_hybrid.launch.py`: this launch replaces them. Then:
+
+```bash
+export ROS_DOMAIN_ID=23
+pixi run build-pkg walkie_monopi_demo                              # once
+pixi run ros2 launch walkie_monopi_demo monopi_robot.launch.py
+```
+
+**Keep someone at the power switch.** In whole body mode, or when you drag the base marker, the wheels turn, and those
+commands do not pass Nav2's collision monitor: nothing stops the base for people or obstacles the head camera does not
+see. Start with **Mode: arm + lift** and moves of a few centimetres.
+
+| Argument | Default | |
+|---|---|---|
+| `arms` | `both` | `right` or `left`: use only this arm, see below |
+| `speed` | `0.1` | Speed and acceleration of the arms and base, up to `1.0`. It limits every plan of this `move_group`, also those of the RViz panel and the commander. The lift always moves at its own 3 cm/s |
+| `map_frame` | `odom` | Planning frame. `odom` needs no Nav2; `map` needs its localization |
+| `ground_filter_z` | `0.10` | Obstacles below this height (m) are ignored |
+| `self_margin` | `0.10` | Camera points this close (m) to the robot model count as the robot. The real arm's own points reach 7 cm. Raise it if a motion stops with `<octomap> - openarm_...`; obstacles closer than this to the robot are not seen |
+| `check_motors` | `true` | Refuse marker motions while an arm motor has never answered. `false` only with fake arm hardware |
+
+Also `use_rviz`, `optimizer_device` and `default_pipeline`, as below.
+
+**With one broken arm:** `arms:=right` ignores the left arm completely (`arms:=left` the right one). It gets no marker,
+no motor check and no commands, and neither MoveIt nor the optimizer checks it for collisions. The menu has one more
+entry, **Mode: arm only**, which keeps the lift and the base still.
+
+> **Secure the ignored arm first**, clear of the base, the lift's travel and the working arm. It hangs on the lift: in
+> **arm + lift** (the default) and **whole body** mode it moves with the robot, and nothing stops it from hitting something.
+> `real_omnibot.launch.py` still sends it to its home pose at startup.
+
+- **Red text "NO MOTOR FEEDBACK" over the robot:** the listed motors do not answer, so the arm is not where RViz shows it.
+  Check the arm's power and CAN cables, then restart the bringup. The check covers the markers only: do not use the
+  MotionPlanning panel either until it is fixed. It does not notice a motor that stops answering later.
+- **The lift does not follow the planned timing.** Its driver goes straight to the last point at its own speed, so arm
+  and lift can be out of step. Leave room around the arms. When a motion is stopped, the lift still goes on to its target.
+- The launch does not tilt the head. Point it at the workspace yourself, or MoveIt does not see the obstacles there.
+- `right_joint2_fixed:=true` is not supported: the markers' IK needs that joint.
 
 ## Compare with OMPL
 
@@ -137,6 +186,7 @@ MoveIt only knows obstacles the head camera has seen, and ignores anything withi
 
 | File | |
 |---|---|
+| `launch/monopi_robot.launch.py` | The same interface on the real robot |
 | `launch/monopi_demo.launch.py` | Starts the simulation, localization from ground truth, MoveIt with MonoPi, and RViz |
 | `scripts/hand_teleop.py` | The markers. Goals come from the DLS IK of package `walkie_ik` (`manipulate/monopi/walkie_ik`): null-space DLS, then two plainer solvers if it stops short (`cascade.py`) |
 | `scripts/base_trajectory_controller.py` | Drives the base along `whole_body` trajectories on `/cmd_vel` |
@@ -145,4 +195,4 @@ MoveIt only knows obstacles the head camera has seen, and ignores anything withi
 | `worlds/table_box/` | The table and box (a [named world](../../docs/guides/simulation-mujoco.md#add-a-named-world)) |
 | `test/check_hand_teleop.py` | Drags the markers of a freshly started demo (it assumes the start pose) and checks the result: `pixi run python simulation/monopi_demo/test/check_hand_teleop.py` |
 
-Simulation only: `ground_truth_localization.py` and the ground-truth pose do not exist on the real robot.
+`monopi_demo.launch.py` is simulation only: `ground_truth_localization.py` and the ground-truth pose do not exist on the real robot.

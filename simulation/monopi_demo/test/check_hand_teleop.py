@@ -14,7 +14,7 @@ n.create_subscription(MarkerArray, "/hand_teleop/status", lambda m: status.updat
 pub = n.create_publisher(FB, "/hand_teleop/feedback", 10)
 tf = Buffer(); TransformListener(tf, n)
 cli = n.create_client(GetInteractiveMarkers, "/hand_teleop/get_interactive_markers")
-PLAN, RESET, ARM_LIFT, WHOLE = 1, 2, 3, 4
+PLAN, PLAN_ONLY, EXECUTE, RESET, ARM_LIFT, WHOLE = 1, 2, 3, 4, 5, 6      # menu order
 def spin(s):
     t0 = time.time()
     while time.time() - t0 < s: rclpy.spin_once(n, timeout_sec=0.05)
@@ -146,4 +146,12 @@ tr = turn("right_hand", "y", 45)
 check(f"45 deg tilt previewed green (got {colour()})", green()); execute(); m = markers()["right_hand"]
 check(f"hand at the tilted target ({dist(m, tr)*100:.1f} cm, {angle(m.orientation, tr.orientation):.1f} deg)",
       dist(m, tr) < 0.03 and angle(m.orientation, tr.orientation) < 4)
+print("F) Plan only, then Execute plan")
+reset(); r0 = settled(); tr = drag("right_hand", dz=-0.06); send("right_hand", FB.MENU_SELECT, menu=PLAN_ONLY); spin(4)
+check(f"Plan only does not move the robot ({maxdiff(settled(), r0):.4f})", maxdiff(settled(), r0) < 0.005)
+send("right_hand", FB.MENU_SELECT, menu=EXECUTE); spin(12); m = markers()["right_hand"]
+check(f"Execute plan reaches the target ({dist(m, tr)*100:.1f} cm)", dist(m, tr) < 0.03)
+r0 = settled(); drag("right_hand", dz=0.05); send("right_hand", FB.MENU_SELECT, menu=PLAN_ONLY); spin(3)
+drag("right_hand", dz=0.02); send("right_hand", FB.MENU_SELECT, menu=EXECUTE); spin(3)
+check("a plan for an older goal is not executed", maxdiff(settled(), r0) < 0.005)
 print("ALL PASS" if ok_all else "SOME FAILED")

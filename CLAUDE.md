@@ -80,7 +80,7 @@ New pages must be added to `nav` in `mkdocs.yml`. Admonition bodies are indented
 | `perception/` | `walkie_perception` | Detection, 3D pose and grasp services on the ZED camera (own venv, see `perception/README.md`) |
 | `simulation/gazebo/` | `robot_simulation` | Gazebo worlds, launch, ros_gz bridge config (Gazebo only) |
 | `simulation/mujoco/` | `walkie_mujoco_worlds` | Named MuJoCo worlds (`worlds/<name>/world.toml`, exported MJCF, map); offline tools in `tools/` (not installed) |
-| `simulation/monopi_demo/` | `walkie_monopi_demo` | Interactive MonoPi demo in MuJoCo (`monopi_demo.launch.py`): own world `table_box`, RViz hand/base markers (`walkie_ik` DLS IK), base controller for `whole_body`, camera cloud filter |
+| `simulation/monopi_demo/` | `walkie_monopi_demo` | Interactive MonoPi demo in MuJoCo (`monopi_demo.launch.py`), and the same markers on the real robot (`monopi_robot.launch.py`: `odom` frame, slow, refuses to move while arm motors are silent; `arms:=right` ignores a broken left arm): own world `table_box`, RViz hand/base markers (`walkie_ik` DLS IK), base controller for `whole_body`, camera cloud filter |
 | `tools/` | `joy_interface`, `walkie_tf`, `walkie_tf_interfaces` | Joystick teleop, TF lookup service |
 
 ### Key design points

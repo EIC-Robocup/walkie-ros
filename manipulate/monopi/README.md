@@ -55,6 +55,11 @@ Simulation only so far: none of this has run on the robot yet.
 On the real robot MoveIt plans in the robot frame (no map frame): the base is fixed, and MonoPi plans the lift
 and arms. Whole-body plans need `map_frame:=map` and Nav2 localization.
 
+**Hand and base markers as in the demo:** start
+`pixi run ros2 launch walkie_monopi_demo monopi_robot.launch.py` instead of `moveit_hybrid.launch.py`. It plans in the
+`odom` frame, so whole-body motions work without Nav2, at 10 % speed by default. See
+[the demo's README](../../simulation/monopi_demo/README.md#on-the-real-robot).
+
 ## Known limits
 
 - **Stale octomap voxels.** A moving arm can leave voxels in the octomap where it was (the camera's self

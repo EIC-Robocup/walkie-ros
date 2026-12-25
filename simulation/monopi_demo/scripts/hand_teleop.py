@@ -24,9 +24,16 @@ Right-click any marker (the sphere / the disc) for the menu:
     Plan & Execute         solve the IK again from the robot's state now, plan with MonoPi, execute
                            (group: <side>_arm_lift for one hand, both_arms_lift for two, whole_body when the
                            base moves)
+    Plan only              the same without moving: RViz loops the planned path
+    Execute plan           run the path of the last Plan only. Refused when the robot has moved since, or when
+                           something is in the way now; stopped when something gets in the way
     Reset to current       markers back onto the robot, targets dropped
     Mode: arm + lift       (default) the IK moves lift and arms; the base stays (unless you drag it)
     Mode: whole body       the IK may also move the base to reach the hand targets
+    Mode: arm only         (only with parameter arms = right or left) lift and base stay
+
+Parameter arms (both, right, left): with one arm, the other one has no marker and is never planned, checked or
+commanded; move_group must run with ignore_arm (moveit_hybrid.launch.py).
 
 While dragging, the IK result is shown on /hand_teleop/goal_state (RobotState display "Hand goal"): green when
 the IK reached every target (5 mm, 0.03 rad) and MoveIt finds no collision; orange when the IK reached them but
@@ -37,6 +44,7 @@ which joint is at its limit. Plan & Execute refuses orange and red goals and log
 import math
 import os
 import threading
+import time
 
 import numpy as np
 import rclpy
@@ -46,7 +54,7 @@ from interactive_markers.interactive_marker_server import InteractiveMarkerServe
 from interactive_markers.menu_handler import MenuHandler
 from builtin_interfaces.msg import Duration as DurationMsg
 from control_msgs.action import FollowJointTrajectory
-from moveit_msgs.action import MoveGroup
+from moveit_msgs.action import ExecuteTrajectory, MoveGroup
 from trajectory_msgs.msg import JointTrajectoryPoint
 from moveit_msgs.srv import GetStateValidity
 from moveit_msgs.msg import (Constraints, DisplayRobotState, JointConstraint, MotionPlanRequest, MoveItErrorCodes,
@@ -57,7 +65,7 @@ from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.time import Time
 from sensor_msgs.msg import JointState
-from std_msgs.msg import ColorRGBA, Empty
+from std_msgs.msg import ColorRGBA, Empty, String
 from tf2_ros import Buffer, TransformException, TransformListener
 from visualization_msgs.msg import InteractiveMarker, InteractiveMarkerControl, InteractiveMarkerFeedback, Marker, \
     MarkerArray
@@ -66,15 +74,15 @@ from walkie_ik import Target, WalkieModel, rotations
 from walkie_ik.cascade import NAMES as SOLVERS, CascadeIK
 from walkie_ik.walkie_model import ARM_JOINTS, WALKIE_JOINTS
 
-MAP = "map"
 SIDES = ("right", "left")
 POS_TOL, ROT_TOL = 0.005, 0.03
 LIMIT_MARGIN = 0.002    # rad, m: goals stay this far inside the joint limits
 LIFT_MAX = 0.73         # m, just below the lift's upper limit (0.7435)
 HOLD_TOL_LIFT = 0.03   # m: within this of the last command, the lift counts as at the command
 HOLD_TOL_ARM = 0.05    # rad, the same for the arm joints
+PLAN_TOL_M, PLAN_TOL_RAD = 0.02, 0.04     # a stored plan runs only this close to the state it was made from
 JOINT_PART = {1: "shoulder", 2: "shoulder", 3: "upper arm", 4: "elbow", 5: "forearm", 6: "wrist", 7: "wrist"}
-BASE_GROUPS_OF = {"arm_lift": ("lift",), "whole_body": ("xy", "yaw", "lift")}
+BASE_GROUPS_OF = {"arm": (), "arm_lift": ("lift",), "whole_body": ("xy", "yaw", "lift")}
 
 
 def _yaw(q):
@@ -104,6 +112,15 @@ class HandTeleop(Node):
         super().__init__("hand_teleop")
         self.pipeline = self.declare_parameter("pipeline", "MonoPi").value
         self.planning_time = self.declare_parameter("planning_time", 5.0).value
+        self.map_frame = self.declare_parameter("map_frame", "map").value      # MoveIt's planning frame
+        # raise the lift by itself when the robot rests on its own base (the sim's arms sag); off on the real robot
+        self.auto_unstick = self.declare_parameter("auto_unstick", True).value
+        arms = self.declare_parameter("arms", "both").value
+        if arms not in ("both",) + SIDES:
+            raise ValueError(f"arms must be both, right or left, got '{arms}'")
+        self.sides = SIDES if arms == "both" else (arms,)
+        # real robot: refuse to move while an arm motor sends no feedback (see _silent_joints)
+        self.check_motors = self.declare_parameter("check_motors", False).value
         model = self.declare_parameter(
             "model", os.path.join(get_package_share_directory("walkie_description"), "mujoco", "scene.xml")).value
         self.ik = CascadeIK(WalkieModel(model), POS_TOL, ROT_TOL, LIMIT_MARGIN)
@@ -114,6 +131,8 @@ class HandTeleop(Node):
         self.create_subscription(JointState, "/joint_states", lambda m: self.js.update(zip(m.name, m.position)), 10,
                                  callback_group=cb)
         self.move = ActionClient(self, MoveGroup, "/move_action", callback_group=cb)
+        self.run = ActionClient(self, ExecuteTrajectory, "/execute_trajectory", callback_group=cb)
+        self.stop_pub = self.create_publisher(String, "/trajectory_execution_event", 1)
         self.lift = ActionClient(self, FollowJointTrajectory, "/lift_controller/follow_joint_trajectory",
                                  callback_group=cb)
         self.validity = self.create_client(GetStateValidity, "/check_state_validity", callback_group=cb)
@@ -123,7 +142,8 @@ class HandTeleop(Node):
         self.rviz_goal_pub = self.create_publisher(Empty, "/rviz/moveit/update_goal_state", 1)
         self.server = InteractiveMarkerServer(self, "hand_teleop")
         self.mode = "arm_lift"
-        self.target = {s: None for s in SIDES}       # Pose of the dragged marker
+        self.plan = None       # (planned RobotTrajectory, {joint: start value}, group, who, IK goal) of Plan only
+        self.target = {s: None for s in self.sides}       # Pose of the dragged marker
         self.base_target = None                      # Pose of the base marker
         self.lock = threading.Lock()
         self.held = {}         # joint -> value of the last executed goal
@@ -131,9 +151,31 @@ class HandTeleop(Node):
         self.menus = {}
         self.why = {}          # side -> why the last IK goal is red
         self.running = False
-        self.ready = False
+        self.init_started = False
+        self.ready = False     # all markers exist (_follow_robot runs in another thread)
         self.create_timer(0.5, self._init_markers, callback_group=cb)
         self.create_timer(1.0, self._follow_robot, callback_group=cb)
+        if self.check_motors:
+            self.create_timer(1.0, self._show_silent, callback_group=cb)
+
+    def _silent_joints(self):
+        """Arm joints whose motor has never answered. ros2_control reports them as exactly 0.0; a motor that answers
+        never does (16 bit position over +-12.5 rad: the values next to zero are +-0.00019). MoveIt would plan from
+        an arm pose that is not the real one."""
+        if not self.check_motors:
+            return []
+        return [WALKIE_JOINTS[n] for side in self.sides for n in ARM_JOINTS[side] if self.js.get(WALKIE_JOINTS[n]) == 0.0]
+
+    def _show_silent(self):
+        """Red text over the robot while arm motors are silent."""
+        silent = self._silent_joints()
+        m = Marker(ns="motors", id=0, type=Marker.TEXT_VIEW_FACING, action=Marker.ADD if silent else Marker.DELETE)
+        m.header.frame_id = "base_footprint"
+        m.text = "NO MOTOR FEEDBACK, motion disabled:\n" + "\n".join(silent) if silent else ""
+        m.pose.position.z, m.pose.orientation.w = 1.8, 1.0
+        m.scale.z, m.scale.x = 0.05, 0.015
+        m.color = ColorRGBA(r=1.0, g=0.2, b=0.2, a=1.0)
+        self.status_pub.publish(MarkerArray(markers=[m]))
 
     # ---- robot state <-> IK state ----
 
@@ -141,7 +183,7 @@ class HandTeleop(Node):
         """IK joint state {x, y, yaw, lift, q_l1.., q_r1..} of the robot now, or None.
         measured=True: the joint values as measured, without the hold on the last command."""
         try:
-            t = self.tf.lookup_transform(MAP, "base_footprint", Time()).transform
+            t = self.tf.lookup_transform(self.map_frame, "base_footprint", Time()).transform
         except TransformException:
             return None
         if not all(w in self.js for w in WALKIE_JOINTS.values()):
@@ -179,6 +221,8 @@ class HandTeleop(Node):
     def _hint(self):
         if self.base_target is not None:
             return "base is held at its marker: Reset to current frees it"
+        if self.mode == "arm":
+            return "try Mode: arm + lift"
         return "try Mode: whole body" if self.mode == "arm_lift" else "drag closer"
 
     def _why_text(self):
@@ -187,9 +231,9 @@ class HandTeleop(Node):
     def _show_status(self, why):
         """Text above each hand marker that is out of reach; removes the others."""
         arr = MarkerArray()
-        for i, side in enumerate(SIDES):
+        for i, side in enumerate(self.sides):
             m = Marker(ns="status", id=i, type=Marker.TEXT_VIEW_FACING, action=Marker.DELETE)
-            m.header.frame_id = MAP
+            m.header.frame_id = self.map_frame
             if side in why and self.target[side] is not None:
                 m.action = Marker.ADD
                 m.text = why[side] + "\n" + self._hint()
@@ -209,9 +253,9 @@ class HandTeleop(Node):
         if self.base_target is not None:          # base fixed where the base marker is
             p = self.base_target
             s.update(x=p.position.x, y=p.position.y, yaw=_yaw(p.orientation))
-            groups = ("lift",)
+            groups = tuple(g for g in groups if g == "lift")
         tgt = {}
-        for side in SIDES:
+        for side in self.sides:
             pose = self.target[side]
             if pose is not None:
                 tgt[side] = Target(np.array([pose.position.x, pose.position.y, pose.position.z]),
@@ -231,32 +275,37 @@ class HandTeleop(Node):
     # ---- markers ----
 
     def _init_markers(self):
-        if self.ready:
+        if self.init_started:
             return
         state = self._state()
-        if state is None:
+        if state is None or self.init_started:
             return
-        self.ready = True
-        for side in SIDES:
+        self.init_started = True
+        for side in self.sides:
             self.server.insert(self._hand_marker(side, self._tcp_pose(state, side)), feedback_callback=self._on_feedback)
         self.server.insert(self._base_marker(state), feedback_callback=self._on_feedback)
         menu = MenuHandler()
         menu.insert("Plan & Execute", callback=lambda fb: self._plan_execute())
+        menu.insert("Plan only", callback=lambda fb: self._plan_execute(plan_only=True))
+        menu.insert("Execute plan", callback=lambda fb: self._execute_plan())
         menu.insert("Reset to current", callback=lambda fb: self._reset_all())
         m_arm = menu.insert("Mode: arm + lift", callback=lambda fb: self._set_mode("arm_lift"))
         m_wb = menu.insert("Mode: whole body", callback=lambda fb: self._set_mode("whole_body"))
-        menu.setCheckState(m_arm, MenuHandler.CHECKED)
-        menu.setCheckState(m_wb, MenuHandler.UNCHECKED)
-        self.menus = (menu, m_arm, m_wb)
-        for name in ("right_hand", "left_hand", "base"):
+        self.menus = (menu, {"arm_lift": m_arm, "whole_body": m_wb})
+        if len(self.sides) == 1:
+            self.menus[1]["arm"] = menu.insert("Mode: arm only", callback=lambda fb: self._set_mode("arm"))
+        for mode, entry in self.menus[1].items():
+            menu.setCheckState(entry, MenuHandler.CHECKED if mode == self.mode else MenuHandler.UNCHECKED)
+        for name in [f"{side}_hand" for side in self.sides] + ["base"]:
             menu.apply(self.server, name)
         self.server.applyChanges()
-        self.get_logger().info("markers ready (InteractiveMarkers /hand_teleop): right_hand, left_hand, base; "
+        self.ready = True
+        self.get_logger().info(f"markers ready (InteractiveMarkers /hand_teleop): {', '.join(self.sides)} hand, base; "
                                "right-click for the menu")
 
     def _hand_marker(self, side, pose):
         im = InteractiveMarker(name=f"{side}_hand", description=f"{side} hand", scale=0.2, pose=pose)
-        im.header.frame_id = MAP
+        im.header.frame_id = self.map_frame
         grab = InteractiveMarkerControl(interaction_mode=InteractiveMarkerControl.MENU, always_visible=True)
         grab.markers.append(Marker(type=Marker.SPHERE, scale=Vector3(x=0.05, y=0.05, z=0.05),
                                    color=ColorRGBA(r=0.2, g=0.6, b=1.0, a=0.7)))
@@ -274,7 +323,7 @@ class HandTeleop(Node):
         pose = Pose(position=Point(x=state["x"], y=state["y"], z=0.02),
                     orientation=Quaternion(z=math.sin(state["yaw"] / 2), w=math.cos(state["yaw"] / 2)))
         im = InteractiveMarker(name="base", description="base", scale=0.7, pose=pose)
-        im.header.frame_id = MAP
+        im.header.frame_id = self.map_frame
         grab = InteractiveMarkerControl(interaction_mode=InteractiveMarkerControl.MENU, always_visible=True)
         grab.markers.append(Marker(type=Marker.CYLINDER, scale=Vector3(x=0.4, y=0.4, z=0.01),
                                    color=ColorRGBA(r=0.2, g=0.6, b=1.0, a=0.35)))
@@ -290,20 +339,22 @@ class HandTeleop(Node):
 
     def _set_mode(self, mode):
         self.mode = mode
-        menu, m_arm, m_wb = self.menus
-        menu.setCheckState(m_arm, MenuHandler.CHECKED if mode == "arm_lift" else MenuHandler.UNCHECKED)
-        menu.setCheckState(m_wb, MenuHandler.CHECKED if mode == "whole_body" else MenuHandler.UNCHECKED)
+        menu, entries = self.menus
+        for m, entry in entries.items():
+            menu.setCheckState(entry, MenuHandler.CHECKED if m == mode else MenuHandler.UNCHECKED)
         menu.reApply(self.server)
         self.server.applyChanges()
+        self.plan = None
         self.get_logger().info(f"mode {mode}")
         self._preview()
 
     def _reset_all(self):
-        """All markers back onto the robot; dragged goals dropped."""
+        """All markers back onto the robot; dragged goals and a stored plan dropped."""
+        self.plan = None
         state = self._state()
         if state is None:
             return
-        for side in SIDES:
+        for side in self.sides:
             self.server.setPose(f"{side}_hand", self._tcp_pose(state, side))
             self.target[side] = None
         self.server.setPose("base", self._base_marker(state).pose)
@@ -319,7 +370,7 @@ class HandTeleop(Node):
         state = self._state()
         if state is None:
             return
-        poses = {f"{side}_hand": self._tcp_pose(state, side) for side in SIDES}
+        poses = {f"{side}_hand": self._tcp_pose(state, side) for side in self.sides}
         poses["base"] = self._base_marker(state).pose
         for name, now in poses.items():
             old = self.server.get(name).pose
@@ -335,6 +386,7 @@ class HandTeleop(Node):
     def _on_feedback(self, fb):
         if fb.event_type not in (InteractiveMarkerFeedback.POSE_UPDATE, InteractiveMarkerFeedback.MOUSE_UP):
             return
+        self.plan = None                        # it was for another goal
         if fb.marker_name == "base":
             self.base_target = fb.pose
         else:
@@ -362,8 +414,11 @@ class HandTeleop(Node):
         """Contacts of the goal state in MoveIt's planning scene ([] = free), or None if the check failed."""
         if not self.validity.service_is_ready():
             return None
-        fut = self.validity.call_async(GetStateValidity.Request(robot_state=self._robot_state(state),
-                                                                group_name="whole_body"))
+        return self._state_contacts(self._robot_state(state))
+
+    def _state_contacts(self, robot_state):
+        """_contacts() for a RobotState message."""
+        fut = self.validity.call_async(GetStateValidity.Request(robot_state=robot_state, group_name="whole_body"))
         ev = threading.Event()
         fut.add_done_callback(lambda _f: ev.set())
         if not ev.wait(2.0) or fut.result() is None:
@@ -382,7 +437,8 @@ class HandTeleop(Node):
             color = ColorRGBA(r=1.0, g=0.55, b=0.0, a=0.6)
         else:
             color = ColorRGBA(r=0.2, g=0.9, b=0.2, a=0.6)
-        msg.highlight_links = [ObjectColor(id=link, color=color) for link in _LINKS]
+        msg.highlight_links = [ObjectColor(id=link, color=color) for link in _LINKS
+                               if not any(link.startswith(f"openarm_{s}_") for s in SIDES if s not in self.sides)]
         self.goal_pub.publish(msg)
         self._show_status({} if ok else self.why)
 
@@ -399,15 +455,20 @@ class HandTeleop(Node):
 
     # ---- plan & execute ----
 
-    def _plan_execute(self):
+    def _plan_execute(self, plan_only=False):
         if self.running:
             self.get_logger().warn("a motion is still running; wait for it to finish")
             return
-        sides = [side for side in SIDES if self.target[side] is not None]
+        silent = self._silent_joints()
+        if silent:
+            self.get_logger().error(f"not executed: no feedback from the motors of {', '.join(silent)}. The arm is not "
+                                    "where MoveIt thinks it is; check the arm's power and CAN cables")
+            return
+        sides = [side for side in self.sides if self.target[side] is not None]
         if not sides and self.base_target is None:
             self.get_logger().warn("drag a marker first")
             return
-        if not self._unstick():
+        if self.auto_unstick and not plan_only and not self._unstick():
             return
         start = self._state()
         if start is None:
@@ -428,9 +489,11 @@ class HandTeleop(Node):
             self.get_logger().warn("the base marker is where the base is: nothing to do")
             return
         if base_moves:
-            group, names = "whole_body", ["x", "y", "yaw", "lift"] + ARM_JOINTS["left"] + ARM_JOINTS["right"]
+            group, names = "whole_body", ["x", "y", "yaw", "lift"] + [n for s in self.sides for n in ARM_JOINTS[s]]
         elif len(sides) == 2:
             group, names = "both_arms_lift", ["lift"] + ARM_JOINTS["left"] + ARM_JOINTS["right"]
+        elif self.mode == "arm":
+            group, names = f"{sides[0]}_arm", list(ARM_JOINTS[sides[0]])
         else:
             group, names = f"{sides[0]}_arm_lift", ["lift"] + ARM_JOINTS[sides[0]]
         who = "+".join([f"{side} hand" for side in sides] + (["base"] if base_moves else []))
@@ -448,10 +511,105 @@ class HandTeleop(Node):
             JointConstraint(joint_name=j, position=float(v), tolerance_above=1e-3, tolerance_below=1e-3, weight=1.0)
             for j, v in joints.items()])]
         self.running = True
+        self.plan = None
         self._sent = {n: goal[n] for n in WALKIE_JOINTS}
-        self.get_logger().info(f"{who}: Plan & Execute, group {group}, pipeline {self.pipeline}")
-        fut = self.move.send_goal_async(MoveGroup.Goal(request=req))
-        fut.add_done_callback(lambda f: self._on_accepted(f, who))
+        self.get_logger().info(f"{who}: {'Plan only' if plan_only else 'Plan & Execute'}, group {group}, "
+                               f"pipeline {self.pipeline}")
+        request = MoveGroup.Goal(request=req)
+        request.planning_options.plan_only = plan_only
+        done = (lambda f: self._on_planned(f, group, who)) if plan_only else (lambda f: self._on_result(f, who))
+        self.move.send_goal_async(request).add_done_callback(lambda f: self._on_accepted(f, who, done))
+
+    def _on_planned(self, fut, group, who):
+        self.running = False
+        result = fut.result().result
+        if result.error_code.val != MoveItErrorCodes.SUCCESS:
+            self.get_logger().error(f"{who}: no plan: {self._error_name(result.error_code.val)} "
+                                    "(move_group's terminal says why)")
+            return
+        traj = result.planned_trajectory
+        points = traj.joint_trajectory.points or traj.multi_dof_joint_trajectory.points
+        end = points[-1].time_from_start
+        self.plan = (traj, self._state(measured=True), group, who, self._sent)
+        self.get_logger().info(f"{who}: planned, {end.sec + end.nanosec * 1e-9:.1f} s. RViz shows the path; "
+                               "right-click -> Execute plan to run it")
+
+    def _waypoint(self, traj, i):
+        """RobotState of waypoint i of a RobotTrajectory; joints it does not have stay as they are now."""
+        values = dict(self.js)
+        if traj.joint_trajectory.points:
+            values.update(zip(traj.joint_trajectory.joint_names, traj.joint_trajectory.points[i].positions))
+        rs = RobotState(joint_state=JointState(name=list(values), position=[float(v) for v in values.values()]))
+        base = traj.multi_dof_joint_trajectory
+        if base.points:
+            rs.multi_dof_joint_state.joint_names = base.joint_names
+            rs.multi_dof_joint_state.transforms = base.points[i].transforms
+            rs.multi_dof_joint_state.header.frame_id = self.map_frame
+        else:
+            rs.is_diff = True          # base where the planning scene has it
+        return rs
+
+    def _blocked(self, traj, after=0.0):
+        """Why the waypoints later than `after` s cannot be run now ("" = they can). Checks at most 25 of them."""
+        points = traj.joint_trajectory.points or traj.multi_dof_joint_trajectory.points
+        left = [i for i, p in enumerate(points) if p.time_from_start.sec + p.time_from_start.nanosec * 1e-9 >= after]
+        for i in left[::max(1, len(left) // 24)] + left[-1:]:
+            contacts = self._state_contacts(self._waypoint(traj, i))
+            if contacts is None:
+                return "MoveIt did not answer the collision check"
+            if contacts:
+                return ", ".join(contacts[:4])
+        return ""
+
+    def _execute_plan(self):
+        if self.running:
+            self.get_logger().warn("a motion is still running; wait for it to finish")
+            return
+        if self.plan is None:
+            self.get_logger().warn("no plan to execute: choose Plan only first (dragging a marker, changing the mode or "
+                                   "moving the robot drops the plan)")
+            return
+        silent = self._silent_joints()
+        if silent:
+            self.get_logger().error(f"not executed: no feedback from the motors of {', '.join(silent)}")
+            return
+        traj, start, group, who, sent = self.plan
+        now = self._state(measured=True)
+        moved = [] if now is None else [n for n in now if abs(math.remainder(now[n] - start[n], 2 * math.pi)
+                                                               if n == "yaw" else now[n] - start[n])
+                                        > (PLAN_TOL_M if n in ("x", "y", "lift") else PLAN_TOL_RAD)]
+        if now is None or moved:
+            self.plan = None
+            self.get_logger().warn(f"not executed: the robot has moved since the plan ({', '.join(moved) or 'no pose'}); "
+                                   "plan again")
+            return
+        self.running = True
+        why = self._blocked(traj)
+        if why:
+            self.running = False
+            self.plan = None
+            self.get_logger().warn(f"not executed, something is in the way now: {why}; plan again")
+            return
+        self.plan = None
+        self._sent = sent
+        self.get_logger().info(f"{who}: Execute plan, group {group}")
+        self.run.send_goal_async(ExecuteTrajectory.Goal(trajectory=traj)).add_done_callback(
+            lambda f: self._on_accepted(f, who, lambda r: self._on_result(r, who), traj))
+
+    def _watch(self, handle, traj, who):
+        """Stops a running stored plan when the rest of its path becomes blocked, as move_group does for Plan &
+        Execute (its execute_trajectory action does not look at the scene)."""
+        t0 = time.monotonic()
+        while self.running and rclpy.ok():
+            why = self._blocked(traj, time.monotonic() - t0)
+            if why and self.running:
+                self.get_logger().warn(f"{who}: stopping, the path is blocked: {why}")
+                # execute_trajectory handles a cancel request only after the motion, so stop it through move_group's
+                # trajectory execution manager
+                self.stop_pub.publish(String(data="stop"))
+                handle.cancel_goal_async()
+                return
+            time.sleep(0.2)
 
     def _unstick(self):
         """If the robot as measured rests on its own base (a hanging hand on the base cover after the sim's lift
@@ -481,18 +639,24 @@ class HandTeleop(Node):
             self.held["lift"] = lift
         return True
 
-    def _on_accepted(self, fut, who):
+    def _on_accepted(self, fut, who, done, watch=None):
         handle = fut.result()
         if not handle.accepted:
             self.running = False
             self.get_logger().error(f"{who}: move_group rejected the request")
             return
-        handle.get_result_async().add_done_callback(lambda f: self._on_result(f, who))
+        handle.get_result_async().add_done_callback(done)
+        if watch is not None:
+            threading.Thread(target=self._watch, args=(handle, watch, who), daemon=True).start()
+
+    @staticmethod
+    def _error_name(code):
+        names = {v: k for k, v in MoveItErrorCodes.__dict__.items() if isinstance(v, int) and k.isupper()}
+        return names.get(code, code)
 
     def _on_result(self, fut, who):
         self.running = False
         code = fut.result().result.error_code.val
-        names = {v: k for k, v in MoveItErrorCodes.__dict__.items() if isinstance(v, int) and k.isupper()}
         if code == MoveItErrorCodes.SUCCESS:
             self.held = self._sent
             self.get_logger().info(f"{who}: executed")
@@ -501,7 +665,7 @@ class HandTeleop(Node):
                 self.rviz_goal_pub.publish(Empty())
         else:
             # keep the targets, so a stopped or failed motion can be retried with Plan & Execute
-            self.get_logger().error(f"{who}: failed: {names.get(code, code)} (move_group's terminal says why); "
+            self.get_logger().error(f"{who}: failed: {self._error_name(code)} (move_group's terminal says why); "
                                     "markers kept: Plan & Execute to retry, or Reset to current")
             return
         self._reset_all()

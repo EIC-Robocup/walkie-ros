@@ -747,6 +747,23 @@ pixi run ros2 run rmw_zenoh_cpp rmw_zenohd
 pixi run ros2 launch walkie_monopi_demo monopi_demo.launch.py
 ```
 
+On the real robot, `monopi_robot.launch.py` gives the same markers and modes. It
+replaces `moveit_only.launch.py`, plans in the `odom` frame at 10 % speed, and
+needs only the lift node and `real_omnibot.launch.py`:
+
+```bash
+pixi run ros2 launch walkie_monopi_demo monopi_robot.launch.py
+```
+
+With a broken left arm, add `arms:=right`: the left arm is then not checked,
+planned or commanded. Secure it first, because it still hangs on the lift.
+
+!!! warning "The base bypasses the collision monitor"
+    Whole-body motions drive the wheels through `/cmd_vel`, which does not pass
+    Nav2's collision monitor. Keep someone at the power switch. An
+    earlier version ran on the real robot with the right arm only; the current
+    speed, plan-only and camera margin changes were tested with a fake robot.
+
 The optimizer needs an NVIDIA GPU and the package's own PyTorch venv (one-time
 setup), and its first start compiles for a few minutes; until it is ready,
 every request goes to OMPL. Setup, parameters and how it works:

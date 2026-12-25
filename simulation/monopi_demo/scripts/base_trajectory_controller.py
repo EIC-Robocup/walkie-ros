@@ -48,6 +48,7 @@ class BaseTrajectoryController(Node):
         self._max_speed, self._max_omega = p("max_speed", 0.3), p("max_omega", 0.8)
         self._goal_tol_xy, self._goal_tol_theta = p("goal_tolerance_xy", 0.03), p("goal_tolerance_theta", 0.05)
         self._settle_time = p("settle_time", 3.0)
+        self._max_tf_age = p("max_tf_age", 0.0)   # s; older poses stop the base (0: not checked)
         # command slew limits (base frame): no velocity steps, also not when stopping
         self._max_accel, self._max_alpha = p("max_accel", 0.3), p("max_alpha", 0.6)
         self._cmd = [0.0, 0.0, 0.0]
@@ -74,6 +75,9 @@ class BaseTrajectoryController(Node):
         try:
             tf = self._tf.lookup_transform(self._map_frame, self._base_frame, Time())
         except TransformException:
+            return None
+        age = (self.get_clock().now() - Time.from_msg(tf.header.stamp)).nanoseconds * 1e-9
+        if self._max_tf_age > 0.0 and age > self._max_tf_age:
             return None
         return [tf.transform.translation.x, tf.transform.translation.y, _yaw(tf.transform.rotation)]
 
@@ -106,6 +110,9 @@ class BaseTrajectoryController(Node):
         times = [p.time_from_start.sec + p.time_from_start.nanosec * 1e-9 for p in traj.points]
         pose0 = None
         while pose0 is None and rclpy.ok():
+            if goal_handle.is_cancel_requested:
+                goal_handle.canceled()
+                return FollowJointTrajectory.Result()
             pose0 = self._pose()
             time.sleep(0.05)
         # joints missing from the goal stay where the base is now
@@ -135,6 +142,12 @@ class BaseTrajectoryController(Node):
             t = (clock.now() - start).nanoseconds * 1e-9
             pose = self._pose()
             if pose is None:
+                if self._max_tf_age > 0.0:       # pose lost while driving: stop, do not drive on blind
+                    self._ramp_down()
+                    self.get_logger().error(f"no fresh {self._map_frame} -> {self._base_frame}: base stopped")
+                    result.error_code = FollowJointTrajectory.Result.PATH_TOLERANCE_VIOLATED
+                    goal_handle.abort()
+                    return result
                 time.sleep(0.02)
                 continue
             r = ref(t)

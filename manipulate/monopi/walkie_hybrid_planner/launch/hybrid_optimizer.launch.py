@@ -36,6 +36,8 @@ def generate_launch_description():
         DeclareLaunchArgument("compile", default_value="true", description="torch.compile the cost (cuda only)"),
         DeclareLaunchArgument("move_group_node", default_value="/move_group"),
         DeclareLaunchArgument("use_sim_time", default_value="false"),
+        DeclareLaunchArgument("spheres_file", default_value=os.path.join(_pkg_dir, "config", "walkie_spheres.json"),
+                              description="collision spheres of the robot model"),
         Node(
             package="walkie_hybrid_planner",
             executable="hybrid_optimizer_server",
@@ -45,6 +47,7 @@ def generate_launch_description():
                 "device": LaunchConfiguration("device"),
                 "compile": ParameterValue(LaunchConfiguration("compile"), value_type=bool),
                 "move_group_node": LaunchConfiguration("move_group_node"),
+                "spheres_file": LaunchConfiguration("spheres_file"),
                 "use_sim_time": ParameterValue(LaunchConfiguration("use_sim_time"), value_type=bool),
             }],
         ),

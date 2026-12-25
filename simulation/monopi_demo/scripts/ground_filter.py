@@ -38,6 +38,8 @@ from tf2_ros import Buffer, TransformException, TransformListener
 
 BRACKET_MESH = "meshes/openarm/ee/openarm_hand/visual/wristcam_bracket.stl"
 BRACKET_RPY, BRACKET_XYZ = (3.125, -1.57, 0.0), (0.0095, 0.0, -0.0055)     # its origin in the URDF
+# camera body axes (x forward, y left, z up: the real ZED's cloud) -> optical axes (z forward, x right, y down)
+BODY_TO_OPTICAL = np.array([[0, -1, 0], [0, 0, -1], [1, 0, 0]], dtype=np.float32)
 FAR = 10.0                # m, beyond head_cloud.max_range (2.5)
 
 
@@ -85,6 +87,7 @@ class GroundFilter(Node):
         self.margin = p("self_margin", 0.04)
         self.step = p("step", 8)                   # every step-th pixel in both directions
         self.frame = p("fixed_frame", "map")
+        self.optical = p("optical_axes", True)     # False: the cloud has body axes (x forward), as from the real ZED
         spheres = json.load(open(p("spheres", os.path.join(
             get_package_share_directory("walkie_hybrid_planner"), "config", "walkie_spheres.json"))))["spheres"]
         bracket = _bracket_spheres(os.path.join(get_package_share_directory("walkie_description"), BRACKET_MESH))
@@ -150,6 +153,8 @@ class GroundFilter(Node):
         """Robot model points the camera looks at. Points hidden behind something else are left out: MoveIt also
         frees the ray up to each point, which would cut a hole into the table above a hand."""
         q = np.vstack([self.links[link][2] @ Rl.T + pl for link, (Rl, pl) in pose.items()])
+        if not self.optical:
+            q, grid = q @ BODY_TO_OPTICAL.T, grid @ BODY_TO_OPTICAL.T
         q = q[q[:, 2] > 0.05]
         h, w = rng.shape
         good = np.argwhere(np.isfinite(rng) & (grid[..., 2] > 0.05))
@@ -164,7 +169,8 @@ class GroundFilter(Node):
         k = (u >= 0) & (u < w) & (v >= 0) & (v < h)
         q, u, v = q[k], u[k], v[k]
         depth, d = rng[v, u], np.linalg.norm(q, axis=1)
-        return q[(d < depth) | (robot[v, u] & (d < depth + 0.2))]
+        q = q[(d < depth) | (robot[v, u] & (d < depth + 0.2))]
+        return q if self.optical else q @ BODY_TO_OPTICAL
 
     def _publish(self, header, pts):
         pts = np.ascontiguousarray(pts, dtype=np.float32)
