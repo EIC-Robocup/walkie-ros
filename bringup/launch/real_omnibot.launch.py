@@ -44,6 +44,8 @@ def generate_launch_description():
     use_arm = LaunchConfiguration("use_arm", default="true")
     use_rviz = LaunchConfiguration("use_rviz", default="true")
     use_fake_arm_hardware = LaunchConfiguration("use_fake_arm_hardware", default="false")
+    left_use_fake_arm_hardware = LaunchConfiguration("left_use_fake_arm_hardware")
+    right_use_fake_arm_hardware = LaunchConfiguration("right_use_fake_arm_hardware")
     left_can_interface = LaunchConfiguration("left_can_interface", default="can1")
     right_can_interface = LaunchConfiguration("right_can_interface", default="can0")
     right_joint2_fixed = LaunchConfiguration("right_joint2_fixed", default="false")
@@ -69,6 +71,16 @@ def generate_launch_description():
         "use_fake_arm_hardware",
         default_value="false",
         description="Use mock hardware for the arm (false = real CAN hardware)",
+    )
+    declare_left_use_fake_arm_hardware = DeclareLaunchArgument(
+        "left_use_fake_arm_hardware",
+        default_value=use_fake_arm_hardware,
+        description="Mock only the left arm (e.g. its CAN is missing); default: use_fake_arm_hardware",
+    )
+    declare_right_use_fake_arm_hardware = DeclareLaunchArgument(
+        "right_use_fake_arm_hardware",
+        default_value=use_fake_arm_hardware,
+        description="Mock only the right arm; default: use_fake_arm_hardware",
     )
     declare_left_can_interface = DeclareLaunchArgument(
         "left_can_interface", default_value="can1", description="CAN interface for the left arm"
@@ -115,6 +127,10 @@ def generate_launch_description():
             use_arm,
             " use_fake_arm_hardware:=",
             use_fake_arm_hardware,
+            " left_use_fake_arm_hardware:=",
+            left_use_fake_arm_hardware,
+            " right_use_fake_arm_hardware:=",
+            right_use_fake_arm_hardware,
             " left_can_interface:=",
             left_can_interface,
             " right_can_interface:=",
@@ -725,6 +741,8 @@ def generate_launch_description():
     ld.add_action(declare_use_rviz)
     ld.add_action(declare_use_arm)
     ld.add_action(declare_use_fake_arm_hardware)
+    ld.add_action(declare_left_use_fake_arm_hardware)
+    ld.add_action(declare_right_use_fake_arm_hardware)
     ld.add_action(declare_left_can_interface)
     ld.add_action(declare_right_can_interface)
     ld.add_action(declare_right_joint2_fixed)

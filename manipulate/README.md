@@ -8,6 +8,9 @@ This package contains the commander node for controlling the left arm. It likely
 ### [left_arm_moveit_config](./left_arm_moveit_config)
 This package contains the MoveIt 2 configuration files for the left arm. This includes the SRDF, kinematics configuration, joint limits, and launch files for bringing up the MoveIt planning pipeline.
 
+### [freedrive](./freedrive)
+Package `walkie_freedrive`: a ros2_control controller and the script `freedrive.py` to guide the real OpenArms by hand. See [freedrive/README.md](./freedrive/README.md).
+
 ### [my_robot_interfaces](./my_robot_interfaces)
 This package defines custom interfaces (messages, services, actions) used by the manipulation packages. It ensures consistent communication types between nodes.
 

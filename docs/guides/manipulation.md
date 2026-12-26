@@ -126,7 +126,8 @@ the bringup switches.
     | CAN IDs | Send `0x01`–`0x07`, receive `0x11`–`0x17`; gripper `0x08` / `0x18` |
     | Control mode | MIT mode: position, velocity, gains, and a feed-forward torque |
     | Stiffness `kp` | 400, 167, 167, 120, 47, 47, 47, from `description/config/openarm/arm/v10/control_gains.yaml` |
-    | Feed-forward torque | Commanded effort plus gravity compensation from a KDL model (`gravity_compensation` on, `coriolis_compensation` off by default) |
+    | Feed-forward torque | Commanded effort plus gravity compensation from a KDL model (`gravity_compensation` on, `coriolis_compensation` off by default). The model includes the hand and fingers below `link7` (`kdl_lump_subtree`, default `true`) |
+    | Gain interfaces | `kp` and `kd` command interfaces per arm joint, used by [freedrive](freedrive.md); reset to `control_gains.yaml` when released |
 
     The plugin talks to the motors through `openarm_can`
     (`hardware/actuator/openarm/openarm_can/`, a submodule of
@@ -239,6 +240,10 @@ expose them.
     | `commander_benchmark` | Planning and execution benchmark |
     | `pick_and_place_isaac`, `pick_and_place_isaac2` | Pick-and-place demos for Isaac Sim |
     | `save_named_constraint` | Saves a named orientation constraint to the MoveIt warehouse, so RViz can select it |
+
+## Guide the arms by hand
+
+To move an arm by hand on the real robot, run `pixi run ros2 run walkie_freedrive freedrive.py [--arms left|right]`. After Ctrl+C the arm holds its pose and MoveIt can command it again. See [Freedrive](freedrive.md).
 
 ## Grippers
 

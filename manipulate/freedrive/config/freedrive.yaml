@@ -1,0 +1,52 @@
+# Freedrive controllers, loaded by scripts/freedrive.py (spawner --param-file). The MuJoCo
+# simulation (simulation/freedrive_mujoco) reads the same values, so tune there first.
+# Per-joint lists are by joint number 1..7 (a fixed joint is skipped, not removed from the list).
+# The friction values are guesses, not identified on the robot: start with friction_alpha low.
+
+left_freedrive_controller:
+  ros__parameters:
+    type: walkie_freedrive/FreedriveController
+    joints: [openarm_left_joint1, openarm_left_joint2, openarm_left_joint3, openarm_left_joint4,
+             openarm_left_joint5, openarm_left_joint6, openarm_left_joint7]
+    heartbeat_timeout: 1.0        # s without ~/heartbeat while freedrive is on -> hold (0 = off)
+    reject_silent_motors: true    # refuse while a joint reads exactly 0.0 (motor never answered)
+    state_publish_rate: 10.0
+    ramp_time: 0.5
+    kd_free: [0.8, 0.8, 0.5, 0.5, 0.15, 0.15, 0.15]
+    friction_alpha: 0.3
+    friction_eps: 0.05
+    friction_coulomb: [0.4, 0.4, 0.6, 0.6, 0.12, 0.12, 0.12]
+    friction_viscous: [0.05, 0.05, 0.08, 0.08, 0.02, 0.02, 0.02]
+    hold_enabled: true
+    hold_kp_frac: 0.10
+    hold_v_idle: 0.05
+    hold_t_idle: 0.3
+    hold_release_delta: 0.08
+    hold_v_release: 0.25
+    hold_ramp: 0.2
+    wall_margin: 0.10
+    wall_k_frac: 0.25
+
+right_freedrive_controller:
+  ros__parameters:
+    type: walkie_freedrive/FreedriveController
+    joints: [openarm_right_joint1, openarm_right_joint2, openarm_right_joint3, openarm_right_joint4,
+             openarm_right_joint5, openarm_right_joint6, openarm_right_joint7]
+    heartbeat_timeout: 1.0
+    reject_silent_motors: true
+    state_publish_rate: 10.0
+    ramp_time: 0.5
+    kd_free: [0.8, 0.8, 0.5, 0.5, 0.15, 0.15, 0.15]
+    friction_alpha: 0.3
+    friction_eps: 0.05
+    friction_coulomb: [0.4, 0.4, 0.6, 0.6, 0.12, 0.12, 0.12]
+    friction_viscous: [0.05, 0.05, 0.08, 0.08, 0.02, 0.02, 0.02]
+    hold_enabled: true
+    hold_kp_frac: 0.10
+    hold_v_idle: 0.05
+    hold_t_idle: 0.3
+    hold_release_delta: 0.08
+    hold_v_release: 0.25
+    hold_ramp: 0.2
+    wall_margin: 0.10
+    wall_k_frac: 0.25

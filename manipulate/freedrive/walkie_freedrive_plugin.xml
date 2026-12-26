@@ -1,0 +1,7 @@
+<library path="walkie_freedrive_controller">
+  <class name="walkie_freedrive/FreedriveController" type="walkie_freedrive::FreedriveController"
+         base_class_type="controller_interface::ControllerInterface">
+    <description>Freedrive for one OpenArm: gravity-compensated, damped, with friction compensation,
+      idle hold and soft joint-limit walls. Needs OpenArm_v10HW's kp/kd command interfaces.</description>
+  </class>
+</library>

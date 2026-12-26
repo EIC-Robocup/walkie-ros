@@ -75,6 +75,14 @@ class OpenArm_v10HW : public hardware_interface::SystemInterface {
   hardware_interface::return_type write(
       const rclcpp::Time& time, const rclcpp::Duration& period) override;
 
+  // Released kp/kd go back to the configured gains, released effort/velocity
+  // commands to 0, so the next controller (e.g. joint_trajectory_controller after
+  // walkie_freedrive) does not inherit them.
+  TEMPLATES__ROS2_CONTROL__VISIBILITY_PUBLIC
+  hardware_interface::return_type perform_command_mode_switch(
+      const std::vector<std::string>& start_interfaces,
+      const std::vector<std::string>& stop_interfaces) override;
+
  private:
   // V10 default configuration
   static constexpr size_t ARM_DOF = 7;
@@ -131,6 +139,8 @@ class OpenArm_v10HW : public hardware_interface::SystemInterface {
   double gravity_z_ = -9.81;
   std::string kdl_start_link_;
   std::string kdl_end_link_;
+  // Add the inertia of everything below kdl_end_link (hand, fingers) to it.
+  bool kdl_lump_subtree_ = true;
   std::string urdf_path_;
   std::vector<double> gravity_torque_;
   std::vector<double> coriolis_torque_;
@@ -142,6 +152,10 @@ class OpenArm_v10HW : public hardware_interface::SystemInterface {
   std::vector<double> pos_commands_;
   std::vector<double> vel_commands_;
   std::vector<double> tau_commands_;
+  // Runtime MIT gains of the arm joints ("kp"/"kd" command interfaces);
+  // initialized to kp_/kd_ and reset to them when released.
+  std::vector<double> kp_commands_;
+  std::vector<double> kd_commands_;
   std::vector<double> pos_states_;
   std::vector<double> vel_states_;
   std::vector<double> tau_states_;

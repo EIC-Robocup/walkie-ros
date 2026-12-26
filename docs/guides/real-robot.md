@@ -419,6 +419,8 @@ pixi run ros2 launch robot_bringup real_omnibot.launch.py use_zed:=false use_rvi
 | `use_rviz` | `true` | Start RViz with `bringup/config/rviz/default.rviz` |
 | `use_arm` | `true` | Spawn the arm controllers and send the arms to the home pose |
 | `use_fake_arm_hardware` | `false` | Use mock arm hardware instead of the OpenArm CAN plugin |
+| `left_use_fake_arm_hardware` | value of `use_fake_arm_hardware` | Mock only the left arm, for example when its CAN cable is broken |
+| `right_use_fake_arm_hardware` | value of `use_fake_arm_hardware` | Mock only the right arm |
 | `right_joint2_fixed` | `false` | Lock the right arm's joint 2 and remove it from the right arm controllers |
 | `use_unitree_lidar` | `true` | Start the Unitree 4D L2 driver and its self filter |
 

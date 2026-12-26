@@ -16,6 +16,7 @@ tested yet.
 | Open any world file, with a working **Reload** button | `pixi run python -m mujoco.viewer --mjcf=description/mujoco/scene.xml` |
 | Regenerate the robot model after a description change | `pixi run mjcf` |
 | Test the model and the default world | `pixi run python -m pytest description/test/test_mjcf.py` |
+| Try arm freedrive with the mouse (no ROS) | `pixi run python simulation/freedrive_mujoco/freedrive_gui.py`, see [Freedrive](freedrive.md#try-it-in-mujoco) |
 
 The two launch files need a build and a Zenoh router first. See
 [Run with ROS 2](#run-with-ros-2). The other commands need no colcon build: the generator

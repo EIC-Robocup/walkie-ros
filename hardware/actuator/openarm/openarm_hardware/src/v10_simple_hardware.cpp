@@ -15,6 +15,9 @@
 #include "openarm_hardware/v10_simple_hardware.hpp"
 
 #include <algorithm>
+#include <cmath>
+
+#include <algorithm>
 #include <cctype>
 #include <chrono>
 #include <thread>
@@ -104,6 +107,13 @@ bool OpenArm_v10HW::parse_config(const hardware_interface::HardwareInfo& info) {
   it = info.hardware_parameters.find("gravity_z");
   if (it != info.hardware_parameters.end()) gravity_z_ = std::stod(it->second);
 
+  it = info.hardware_parameters.find("kdl_lump_subtree");
+  if (it != info.hardware_parameters.end()) {
+    std::string value = it->second;
+    std::transform(value.begin(), value.end(), value.begin(), ::tolower);
+    kdl_lump_subtree_ = (value == "true");
+  }
+
   it = info.hardware_parameters.find("gravity_compensation");
   if (it != info.hardware_parameters.end()) {
     std::string value = it->second;
@@ -127,10 +137,12 @@ bool OpenArm_v10HW::parse_config(const hardware_interface::HardwareInfo& info) {
               can_interface_.c_str(), arm_prefix_.c_str(),
               hand_ ? "enabled" : "disabled", can_fd_ ? "enabled" : "disabled");
   RCLCPP_INFO(rclcpp::get_logger("OpenArm_v10HW"),
-              "Dynamics: chain=%s -> %s, g=(%.3f, %.3f, %.3f), "
+              "Dynamics: chain=%s -> %s (%s), g=(%.3f, %.3f, %.3f), "
               "gravity_comp=%s, coriolis_comp=%s",
-              kdl_start_link_.c_str(), kdl_end_link_.c_str(), gravity_x_,
-              gravity_y_, gravity_z_, gravity_comp_enabled_ ? "on" : "off",
+              kdl_start_link_.c_str(), kdl_end_link_.c_str(),
+              kdl_lump_subtree_ ? "+ everything below it" : "end link only",
+              gravity_x_, gravity_y_, gravity_z_,
+              gravity_comp_enabled_ ? "on" : "off",
               coriolis_comp_enabled_ ? "on" : "off");
   return true;
 }
@@ -212,6 +224,8 @@ hardware_interface::CallbackReturn OpenArm_v10HW::on_init(
   pos_states_.resize(total_joints, 0.0);
   vel_states_.resize(total_joints, 0.0);
   tau_states_.resize(total_joints, 0.0);
+  kp_commands_ = kp_;
+  kd_commands_ = kd_;
 
   // Initialize KDL dynamics for gravity / coriolis compensation. Prefer the
   // URDF embedded in HardwareInfo (provided by ros2_control), fall back to a
@@ -220,6 +234,7 @@ hardware_interface::CallbackReturn OpenArm_v10HW::on_init(
   dynamics_ = std::make_unique<Dynamics>(urdf_path_, kdl_start_link_,
                                           kdl_end_link_);
   dynamics_->SetGravity(gravity_x_, gravity_y_, gravity_z_);
+  dynamics_->SetLumpSubtree(kdl_lump_subtree_);
 
   bool dynamics_ok = false;
   if (!info.original_xml.empty()) {
@@ -297,6 +312,12 @@ OpenArm_v10HW::export_command_interfaces() {
         &vel_commands_[i]));
     command_interfaces.emplace_back(hardware_interface::CommandInterface(
         joint_names_[i], hardware_interface::HW_IF_EFFORT, &tau_commands_[i]));
+    if (i < ARM_DOF) {
+      command_interfaces.emplace_back(hardware_interface::CommandInterface(
+          joint_names_[i], "kp", &kp_commands_[i]));
+      command_interfaces.emplace_back(hardware_interface::CommandInterface(
+          joint_names_[i], "kd", &kd_commands_[i]));
+    }
   }
 
   return command_interfaces;
@@ -392,8 +413,15 @@ hardware_interface::return_type OpenArm_v10HW::write(
     double tau_ff = tau_commands_[i];
     if (have_gravity) tau_ff += gravity_torque_[i];
     if (have_coriolis) tau_ff += coriolis_torque_[i];
+    // Runtime gains (walkie_freedrive); Damiao MIT range kp 0..500, kd 0..5.
+    const double kp = std::isfinite(kp_commands_[i])
+                          ? std::clamp(kp_commands_[i], 0.0, 500.0)
+                          : kp_[i];
+    const double kd = std::isfinite(kd_commands_[i])
+                          ? std::clamp(kd_commands_[i], 0.0, 5.0)
+                          : kd_[i];
     arm_params.push_back(
-        {kp_[i], kd_[i], pos_commands_[i], vel_commands_[i], tau_ff});
+        {kp, kd, pos_commands_[i], vel_commands_[i], tau_ff});
   }
   openarm_->get_arm().mit_control_all(arm_params);
   // Control gripper if enabled
@@ -404,6 +432,25 @@ hardware_interface::return_type OpenArm_v10HW::write(
         {{gripper_kp_, gripper_kd_, motor_command, 0, 0}});
   }
   openarm_->recv_all(1000);
+  return hardware_interface::return_type::OK;
+}
+
+hardware_interface::return_type OpenArm_v10HW::perform_command_mode_switch(
+    const std::vector<std::string>& /*start_interfaces*/,
+    const std::vector<std::string>& stop_interfaces) {
+  for (const auto& key : stop_interfaces) {
+    const auto slash = key.rfind('/');
+    if (slash == std::string::npos) continue;
+    const std::string joint = key.substr(0, slash);
+    const std::string iface = key.substr(slash + 1);
+    for (size_t i = 0; i < joint_names_.size(); ++i) {
+      if (joint_names_[i] != joint) continue;
+      if (i < ARM_DOF && iface == "kp") kp_commands_[i] = kp_[i];
+      if (i < ARM_DOF && iface == "kd") kd_commands_[i] = kd_[i];
+      if (iface == hardware_interface::HW_IF_EFFORT) tau_commands_[i] = 0.0;
+      if (iface == hardware_interface::HW_IF_VELOCITY) vel_commands_[i] = 0.0;
+    }
+  }
   return hardware_interface::return_type::OK;
 }
 
