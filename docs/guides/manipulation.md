@@ -480,7 +480,8 @@ The groups are defined in `config/openarm_bimanual.srdf`:
 - Arms: `left_arm`, `right_arm`, `both_arms`.
 - Arms with the lift: `left_arm_lift`, `right_arm_lift`, `both_arms_lift`.
 - Grippers: `left_gripper`, `right_gripper`.
-- Base, lift, and arms: `whole_body`, only with a `map_frame`; see
+- Base, lift, and arms: `whole_body`, `whole_body_left_arm`,
+  `whole_body_right_arm`, `whole_body_both_arms`, only with a `map_frame`; see
   [Whole-body planning](#whole-body-planning).
 
 ??? info "Chains and joints of each group"
@@ -493,6 +494,9 @@ The groups are defined in `config/openarm_bimanual.srdf`:
     | `both_arms` | `left_arm` and `right_arm` | no |
     | `both_arms_lift` | `left_arm_lift` and `right_arm_lift` | yes |
     | `whole_body` | joint `virtual_joint` (planar: `x`, `y`, `theta` in `map_frame`) and `both_arms_lift` | yes |
+    | `whole_body_left_arm` | `virtual_joint` and `left_arm_lift` | yes |
+    | `whole_body_right_arm` | `virtual_joint` and `right_arm_lift` | yes |
+    | `whole_body_both_arms` | same joints as `whole_body` | yes |
     | `left_gripper` | joint `openarm_left_finger_joint1` | no |
     | `right_gripper` | joint `openarm_right_finger_joint1` | no |
 
@@ -503,7 +507,7 @@ Named states, for `go_to_home` and for the MoveIt RViz panel:
 | `home`, `hands_up`, `standby`, `basket`, `basket_hold` | all six arm groups |
 | `pre-place` | `left_arm`, `both_arms`, `left_arm_lift`, `both_arms_lift` |
 | `tray` | `both_arms`, `both_arms_lift` |
-| all of the above | `whole_body`, only with `moveit_hybrid.launch.py`, which copies them from `both_arms_lift`; the base is not part of them |
+| those of the arm group inside it | every `whole_body*` group, only with `moveit_hybrid.launch.py`, which copies them; the base is not part of them |
 | `open` (0.044), `half_closed` (0.022), `closed` (0) | `left_gripper`, `right_gripper` |
 
 ??? info "Lift heights in named states and other SRDF contents"

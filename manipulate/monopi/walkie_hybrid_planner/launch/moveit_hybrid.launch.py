@@ -67,13 +67,15 @@ def _arm_link(name: str, side: str) -> bool:
 
 def ignore_arm(params: dict, side: str) -> None:
     """Leaves arm `side` out of move_group's parameters: its groups (and those of both arms), its controllers and
-    its collision checks. Group whole_body keeps the base, the lift and the other arm."""
+    its collision checks. Group whole_body keeps the base, the lift and the other arm, as does the other arm's
+    own whole_body_<other>_arm."""
     other = {"left": "right", "right": "left"}[side]
     robot = ET.fromstring(params["robot_description_semantic"])
     whole_body = robot.find("group[@name='whole_body']")
     if whole_body is not None:
         whole_body.find("group[@name='both_arms_lift']").set("name", f"{other}_arm_lift")
-    gone = {f"{side}_arm", f"{side}_arm_lift", f"{side}_gripper", "both_arms", "both_arms_lift"}
+    gone = {f"{side}_arm", f"{side}_arm_lift", f"{side}_gripper", "both_arms", "both_arms_lift",
+            f"whole_body_{side}_arm", "whole_body_both_arms"}
     for el in list(robot):
         if ((el.tag == "group" and el.get("name") in gone) or (el.tag == "group_state" and el.get("group") in gone)
                 or (el.tag == "end_effector" and (el.get("group") in gone or el.get("parent_group") in gone))):
@@ -97,24 +99,25 @@ def _spheres_without(side: str) -> str:
 
 
 def add_whole_body_poses(params: dict) -> None:
-    """Gives group whole_body the named poses of its arm group (both_arms_lift, or one arm with ignore_arm; home, standby, ...), which the SRDF defines per
-    group. They leave the base out, so picking one keeps the base of the goal state. Poses the SRDF already
-    defines for whole_body are kept."""
+    """Gives every whole_body* group (none without a map frame) the named poses (home, standby, ...) of the arm
+    group inside it, which the SRDF defines per group. They leave the base out, so picking one keeps the base of
+    the goal state. Poses the SRDF already defines for a whole_body* group are kept."""
     srdf = params.get("robot_description_semantic")
     if not isinstance(srdf, str):
         return
     robot = ET.fromstring(srdf)
-    whole_body = robot.find("group[@name='whole_body']")
-    if whole_body is None:       # no map frame: no whole_body group
-        return
-    source = whole_body.find("group").get("name")
     states = robot.findall("group_state")
-    have = {s.get("name") for s in states if s.get("group") == "whole_body"}
-    for state in states:
-        if state.get("group") == source and state.get("name") not in have:
-            pose = copy.deepcopy(state)
-            pose.set("group", "whole_body")
-            robot.append(pose)
+    for group in robot.findall("group"):
+        name = group.get("name")
+        if not name.startswith("whole_body"):
+            continue
+        source = group.find("group").get("name")
+        have = {s.get("name") for s in states if s.get("group") == name}
+        for state in states:
+            if state.get("group") == source and state.get("name") not in have:
+                pose = copy.deepcopy(state)
+                pose.set("group", name)
+                robot.append(pose)
     params["robot_description_semantic"] = ET.tostring(robot, encoding="unicode")
 
 

@@ -152,3 +152,33 @@ whole_body:
     - BKPIECE
     - BITstar
     - TRRT
+whole_body_left_arm:
+  longest_valid_segment_fraction: 0.003
+  default_planner_config: RRTConnect
+  planner_configs:
+    - RRTConnect
+    - RRT
+    - RRTstar
+    - BKPIECE
+    - BITstar
+    - TRRT
+whole_body_right_arm:
+  longest_valid_segment_fraction: 0.003
+  default_planner_config: RRTConnect
+  planner_configs:
+    - RRTConnect
+    - RRT
+    - RRTstar
+    - BKPIECE
+    - BITstar
+    - TRRT
+whole_body_both_arms:
+  longest_valid_segment_fraction: 0.003
+  default_planner_config: RRTConnect
+  planner_configs:
+    - RRTConnect
+    - RRT
+    - RRTstar
+    - BKPIECE
+    - BITstar
+    - TRRT

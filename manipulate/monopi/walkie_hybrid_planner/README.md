@@ -104,8 +104,8 @@ the mesh MoveIt checks (the wrist camera bracket most of all), so the sim can sh
 not see.
 
 `moveit_hybrid.launch.py` is `openarm_bimanual_moveit_config`'s `moveit_only.launch.py`, unchanged, with the
-pipeline `MonoPi` added to `move_group` and the optimizer started next to it. With a map frame it also gives group
-`whole_body` the named poses of `both_arms_lift` (`home`, `standby`, ...), without the base. It takes all of
+pipeline `MonoPi` added to `move_group` and the optimizer started next to it. With a map frame it also gives each
+`whole_body*` group the named poses of the arm group inside it (`home`, `standby`, ...), without the base. It takes all of
 `moveit_only`'s arguments, plus `start_optimizer` (default `true`), `optimizer_device` (`cuda`),
 `default_pipeline` (`ompl`; the pipeline of requests without `pipeline_id`, which RViz preselects; set
 `MonoPi` to make it the default), `rviz_config` (empty: `moveit_only`'s `moveit.rviz`) and

@@ -2,7 +2,8 @@
 # (monopi_ik_server). The IK does not check collisions; MoveIt does when it plans to the result.
 
 string group_name                 # MoveIt group whose joints may move: left_arm, right_arm, left_arm_lift,
-                                  #   right_arm_lift, both_arms, both_arms_lift or whole_body
+                                  #   right_arm_lift, both_arms, both_arms_lift, whole_body,
+                                  #   whole_body_left_arm, whole_body_right_arm or whole_body_both_arms
 string[] link_names               # per target: openarm_<side>_hand or openarm_<side>_hand_tcp
 geometry_msgs/PoseStamped[] poses # per target: the link's pose; an empty frame_id means base_footprint
 ---

@@ -34,7 +34,8 @@ The IK knows no collisions. `monopi_ik_server` checks every reached goal with `m
 | `left_arm`, `right_arm` | that hand | that arm |
 | `left_arm_lift`, `right_arm_lift` | that hand | lift and that arm |
 | `both_arms`, `both_arms_lift` | either or both | the arms (and the lift) |
-| `whole_body` | either or both | base (`virtual_joint/x`, `/y`, `/theta`, from TF `map` -> `base_footprint`), lift, arms |
+| `whole_body_left_arm`, `whole_body_right_arm` | that hand | base (`virtual_joint/x`, `/y`, `/theta`, from TF `map` -> `base_footprint`), lift and that arm |
+| `whole_body_both_arms`, `whole_body` | either or both | base, lift, arms |
 
 A hand without a target keeps its joints. Targets in any TF frame; groups without the base solve in
 `base_footprint`.

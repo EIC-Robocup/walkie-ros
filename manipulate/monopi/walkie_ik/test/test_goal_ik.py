@@ -95,3 +95,28 @@ def test_whole_body_moves_base(goal):
     assert r.success, r.message
     assert r.joint_names[:3] == ["virtual_joint/x", "virtual_joint/y", "virtual_joint/theta"]
     assert np.hypot(r.positions[0], r.positions[1]) > 0.2
+
+
+@pytest.mark.parametrize("side, other", [("left", "r"), ("right", "l")])
+def test_whole_body_one_arm_keeps_the_other(goal, side, other):
+    home = dict(goal.walkie.home_state)
+    R, p = _hand_target(goal, home, side)
+    p = p + np.array([0.6, 0.0, 0.0])
+    r = goal.solve(f"whole_body_{side}_arm", home, [(f"openarm_{side}_hand", R, p)])
+    assert r.success, r.message
+    assert r.joint_names == ["virtual_joint/x", "virtual_joint/y", "virtual_joint/theta", "lift_joint"] + [
+        f"openarm_{side}_joint{i}" for i in range(1, 8)]
+    assert all(r.state[f"q_{other}{i}"] == home[f"q_{other}{i}"] for i in range(1, 8))
+
+
+def test_whole_body_both_arms_reaches_two_poses(goal):
+    home = dict(goal.walkie.home_state)
+    shift = np.array([0.6, 0.2, 0.0])
+    want = {side: _hand_target(goal, home, side) for side in ("left", "right")}
+    r = goal.solve("whole_body_both_arms", home,
+                   [(f"openarm_{side}_hand", R, p + shift) for side, (R, p) in want.items()])
+    assert r.success, r.message
+    assert len(r.joint_names) == 3 + 1 + 14
+    for side, (R, p) in want.items():
+        pe, re = _reached(goal, r.state, side, R, p + shift, f"openarm_{side}_hand")
+        assert pe < 0.006 and re < 0.035

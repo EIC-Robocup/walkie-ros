@@ -71,9 +71,23 @@
 
     <!-- Full body: base (planar virtual joint: x, y, theta in map_frame) + lift + both arms.
          Only with map_frame. Executed by whole_body_executor.py (base through cmd_vel), not
-         by move_group, which has no controller for the virtual joint. -->
+         by move_group, which has no controller for the virtual joint.
+         whole_body_left_arm / whole_body_right_arm leave the other arm where it is;
+         whole_body_both_arms has the joints of whole_body, under the name the commander uses. -->
     <xacro:unless value="${'$(arg map_frame)' == ''}">
         <group name="whole_body">
+            <joint name="virtual_joint"/>
+            <group name="both_arms_lift"/>
+        </group>
+        <group name="whole_body_left_arm">
+            <joint name="virtual_joint"/>
+            <group name="left_arm_lift"/>
+        </group>
+        <group name="whole_body_right_arm">
+            <joint name="virtual_joint"/>
+            <group name="right_arm_lift"/>
+        </group>
+        <group name="whole_body_both_arms">
             <joint name="virtual_joint"/>
             <group name="both_arms_lift"/>
         </group>

@@ -8,7 +8,7 @@ callers such as monopi_ik_server and the commander can ask for a group instead o
     res = goal.solve("left_arm_lift", state, [("openarm_left_hand", R, p)])
 
 Poses are in the IK's world frame: base_footprint for groups without the base (state x = y = yaw = 0), the
-map for whole_body (state x, y, yaw = the base's pose in the map). No ROS in here.
+map for the whole_body groups (state x, y, yaw = the base's pose in the map). No ROS in here.
 """
 from dataclasses import dataclass
 
@@ -28,6 +28,9 @@ GROUPS = {
     "both_arms": (("left", "right"), ()),
     "both_arms_lift": (("left", "right"), ("lift",)),
     "whole_body": (("left", "right"), ("xy", "yaw", "lift")),
+    "whole_body_left_arm": (("left",), ("xy", "yaw", "lift")),
+    "whole_body_right_arm": (("right",), ("xy", "yaw", "lift")),
+    "whole_body_both_arms": (("left", "right"), ("xy", "yaw", "lift")),
 }
 POS_TOL, ROT_TOL = 0.005, 0.03      # m, rad: a target counts as reached within these
 LIMIT_MARGIN = 0.002                # rad (m for the lift): goals stay this far inside the joint limits
