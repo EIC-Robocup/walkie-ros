@@ -21,6 +21,7 @@
 #include <my_robot_interfaces/srv/get_ee_pose.hpp>
 #include <my_robot_interfaces/srv/get_joint_states.hpp>
 #include <my_robot_interfaces/srv/toggle_gripper_collision.hpp>
+#include <walkie_hybrid_planner/srv/solve_ik.hpp>
 #include <control_msgs/action/gripper_command.hpp>
 #include <moveit/trajectory_processing/time_optimal_trajectory_generation.hpp>
 #include <moveit/robot_state/robot_state.hpp>
@@ -63,6 +64,7 @@ using GripperCommand = control_msgs::action::GripperCommand;
 using GetEEPose = my_robot_interfaces::srv::GetEEPose;
 using GetJointStates = my_robot_interfaces::srv::GetJointStates;
 using ToggleGripperCollision = my_robot_interfaces::srv::ToggleGripperCollision;
+using SolveIK = walkie_hybrid_planner::srv::SolveIK;
 
 using namespace std::placeholders;
 
@@ -137,6 +139,21 @@ public:
         RCLCPP_INFO(node_->get_logger(),
                     "Arm groups using planner '%s' with %.1f s planning time",
                     planner_id.c_str(), arm_planning_time);
+
+        // MonoPi (manipulate/monopi): with use_monopi, joint and named goals plan with the MoveIt pipeline
+        // "MonoPi" (GPU trajectory optimizer, OMPL fallback inside it), and pose goals of the single-arm groups
+        // first get a goal configuration from the MonoPi goal IK (service monopi_ik_service, package
+        // walkie_ik) and plan to it the same way. If that IK or plan fails, the pose goal is planned as before
+        // (pose target, default pipeline). Needs move_group with the pipeline (walkie_hybrid_planner's
+        // moveit_hybrid.launch.py) and monopi_ik_server; commander.launch.py use_monopi:=true starts the
+        // latter. Read on every command, so `ros2 param set /bimanual_commander use_monopi false` switches
+        // back live.
+        node_->declare_parameter<bool>("use_monopi", false);
+        monopi_pipeline_ = node_->declare_parameter<std::string>("monopi_pipeline", "MonoPi");
+        monopi_ik_timeout_ = node_->declare_parameter<double>("monopi_ik_timeout", 3.0);
+        monopi_ik_client_ = node_->create_client<SolveIK>(
+            node_->declare_parameter<std::string>("monopi_ik_service", "/monopi_ik/solve"),
+            rclcpp::ServicesQoS(), callback_group_);
 
         left_arm_->setNumPlanningAttempts(10000);
         right_arm_->setNumPlanningAttempts(10000);
@@ -1172,6 +1189,92 @@ public:
         return nullptr;
     }
 
+    // --- MonoPi planning (use_monopi) ---
+    bool useMonoPi() { return node_->get_parameter("use_monopi").as_bool(); }
+
+    // Plan to the group's current joint target. With use_monopi the request names pipeline monopi_pipeline_
+    // (whose plugin falls back to OMPL by itself); the pipeline id is reset afterwards.
+    bool planJointGoal(std::shared_ptr<MoveGroupInterface> group, MoveGroupInterface::Plan & plan)
+    {
+        if (!useMonoPi())
+            return group->plan(plan) == moveit::core::MoveItErrorCode::SUCCESS;
+        group->setPlanningPipelineId(monopi_pipeline_);
+        const bool ok = group->plan(plan) == moveit::core::MoveItErrorCode::SUCCESS;
+        group->setPlanningPipelineId("");
+        RCLCPP_INFO(node_->get_logger(), "[%s] %s plan %s", group->getName().c_str(),
+                    monopi_pipeline_.c_str(), ok ? "found" : "failed");
+        return ok;
+    }
+
+    // Goal configuration for a pose of the group's end-effector link, from the MonoPi goal IK. Only the
+    // single-arm groups (one hand, one pose); false if the IK is not running or does not reach the pose.
+    bool monopiGoal(std::shared_ptr<MoveGroupInterface> group, const std::string & group_name,
+                    const std::string & frame, const geometry_msgs::msg::Pose & target,
+                    std::map<std::string, double> & goal)
+    {
+        static const std::set<std::string> single_arm = {
+            "left_arm", "right_arm", "left_arm_lift", "right_arm_lift"};
+        if (!single_arm.count(group_name)) return false;
+        const std::string link = group->getEndEffectorLink();
+        if (link.empty() || !monopi_ik_client_->wait_for_service(std::chrono::milliseconds(200))) {
+            RCLCPP_WARN(node_->get_logger(), "[%s] MonoPi IK %s", group_name.c_str(),
+                        link.empty() ? "skipped: the group has no end-effector link"
+                                     : "service not available");
+            return false;
+        }
+        auto req = std::make_shared<SolveIK::Request>();
+        req->group_name = group_name;
+        req->link_names = {link};
+        geometry_msgs::msg::PoseStamped ps;
+        ps.header.frame_id = frame;
+        ps.pose = target;
+        req->poses = {ps};
+        auto future = monopi_ik_client_->async_send_request(req);
+        if (future.wait_for(std::chrono::duration<double>(monopi_ik_timeout_)) != std::future_status::ready) {
+            monopi_ik_client_->remove_pending_request(future);
+            RCLCPP_WARN(node_->get_logger(), "[%s] MonoPi IK: no answer in %.1f s", group_name.c_str(),
+                        monopi_ik_timeout_);
+            return false;
+        }
+        const auto res = future.get();
+        if (!res->success) {
+            RCLCPP_WARN(node_->get_logger(), "[%s] MonoPi IK: %s", group_name.c_str(), res->message.c_str());
+            return false;
+        }
+        // the IK's variables must be exactly the group's (e.g. not with right_joint2_fixed)
+        const auto & vars = group->getRobotModel()->getJointModelGroup(group->getName())->getVariableNames();
+        const std::set<std::string> want(vars.begin(), vars.end());
+        const std::set<std::string> got(res->joint_names.begin(), res->joint_names.end());
+        if (want != got || res->joint_names.size() != res->positions.size()) {
+            RCLCPP_WARN(node_->get_logger(), "[%s] MonoPi IK returned other joints than the group's",
+                        group_name.c_str());
+            return false;
+        }
+        goal.clear();
+        for (size_t i = 0; i < res->joint_names.size(); ++i)
+            goal[res->joint_names[i]] = res->positions[i];
+        RCLCPP_INFO(node_->get_logger(), "[%s] MonoPi IK: %s", group_name.c_str(), res->message.c_str());
+        return true;
+    }
+
+    // Plan to a pose of the group's end-effector link (in the group's pose reference frame `frame`). With
+    // use_monopi: MonoPi IK -> joint goal -> pipeline MonoPi; if any of that fails, and without use_monopi,
+    // a pose target with the default pipeline (OMPL, the kinematics plugin's IK).
+    bool planPoseGoal(std::shared_ptr<MoveGroupInterface> group, const std::string & group_name,
+                      const std::string & frame, const geometry_msgs::msg::Pose & target,
+                      MoveGroupInterface::Plan & plan)
+    {
+        std::map<std::string, double> goal;
+        if (useMonoPi() && monopiGoal(group, group_name, frame, target, goal)) {
+            group->setJointValueTarget(goal);
+            if (planJointGoal(group, plan)) return true;
+            RCLCPP_WARN(node_->get_logger(), "[%s] no plan to the MonoPi IK goal; planning the pose target "
+                        "with the default pipeline", group_name.c_str());
+        }
+        group->setPoseTarget(target);
+        return group->plan(plan) == moveit::core::MoveItErrorCode::SUCCESS;
+    }
+
     bool executeTarget(std::shared_ptr<MoveGroupInterface> group,
                        const geometry_msgs::msg::Pose & target, bool cartesian)
     {
@@ -1615,8 +1718,7 @@ public:
                 }
             }
         } else {
-            group->setPoseTarget(target_pose);
-            plan_success = (group->plan(plan) == moveit::core::MoveItErrorCode::SUCCESS);
+            plan_success = planPoseGoal(group, goal->group_name, frame, target_pose, plan);
         }
 
         if (goal_handle->is_canceling()) {
@@ -1760,8 +1862,7 @@ public:
         if (!plan_success) {
             if (goal->cartesian_path)
                 RCLCPP_WARN(node_->get_logger(), "Cartesian failed. Falling back to PTP.");
-            group->setPoseTarget(target_pose);
-            plan_success = (group->plan(plan) == moveit::core::MoveItErrorCode::SUCCESS);
+            plan_success = planPoseGoal(group, goal->group_name, target_frame, target_pose, plan);
             using_cartesian_result = false;
         }
 
@@ -1880,8 +1981,7 @@ public:
                             fraction * 100.0);
             }
         } else {
-            group->setPoseTarget(target_pose);
-            plan_success = (group->plan(plan) == moveit::core::MoveItErrorCode::SUCCESS);
+            plan_success = planPoseGoal(group, goal->group_name, frame, target_pose, plan);
         }
 
         if (goal_handle->is_canceling()) {
@@ -2082,7 +2182,7 @@ public:
         }
 
         MoveGroupInterface::Plan plan;
-        bool plan_success = (group->plan(plan) == moveit::core::MoveItErrorCode::SUCCESS);
+        bool plan_success = planJointGoal(group, plan);
 
         if (goal_handle->is_canceling()) {
             result->success = false;
@@ -2173,7 +2273,7 @@ public:
         group->setJointValueTarget(goal->joint_positions);
 
         MoveGroupInterface::Plan plan;
-        bool plan_success = (group->plan(plan) == moveit::core::MoveItErrorCode::SUCCESS);
+        bool plan_success = planJointGoal(group, plan);
 
         if (goal_handle->is_canceling()) {
             result->success = false; result->status = "Canceled";
@@ -2247,6 +2347,11 @@ private:
     rclcpp::Service<std_srvs::srv::SetBool>::SharedPtr toggle_all_collision_service_;
     rclcpp::Client<moveit_msgs::srv::GetPlanningScene>::SharedPtr get_planning_scene_client_;
     rclcpp::Client<moveit_msgs::srv::ApplyPlanningScene>::SharedPtr apply_planning_scene_client_;
+
+    // MonoPi (use_monopi): pipeline name and the goal IK service
+    std::string monopi_pipeline_;
+    double monopi_ik_timeout_;
+    rclcpp::Client<SolveIK>::SharedPtr monopi_ik_client_;
 
     // Software gripper speed cap and last commanded position per gripper group,
     // used by controlGripper() to ramp the setpoint (GripperActionController

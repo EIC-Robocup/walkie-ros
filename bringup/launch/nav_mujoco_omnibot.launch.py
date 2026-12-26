@@ -2,20 +2,55 @@
 """Run Walkie in MuJoCo with Nav2.
 
 Includes mujoco_omnibot.launch.py and starts Nav2 (nav2_bringup) with the
-simulation parameters from robot_navigation, map_server, and no AMCL. The
+unified Nav2 parameters from robot_navigation (rewritten for simulation) and
+map_server. A goal from the RViz "2D Goal Pose" tool (/goal_pose) or the Nav2
+panel drives the robot.
+
+Without world, the scene is the empty floor and there is no AMCL: the
 map -> odom transform is a static identity, so the robot pose in the map is the
-wheel odometry, and the robot must start at the map origin. A goal from the
-RViz "2D Goal Pose" tool (/goal_pose) or the Nav2 panel drives the robot.
+wheel odometry, and the robot must start at the map origin.
+
+With world:=NAME, the exported world (see robot_bringup.mujoco_launch) supplies
+the MuJoCo model and the map, AMCL localizes against that map, and AMCL's
+initial pose in a generated copy of nav2_config matches the world spawn.
 """
 import os
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, GroupAction, IncludeLaunchDescription
+from launch.actions import (
+    DeclareLaunchArgument, GroupAction, IncludeLaunchDescription, LogInfo, OpaqueFunction,
+    SetLaunchConfiguration,
+)
+from launch.conditions import UnlessCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node, SetRemap
 from nav2_common.launch import RewrittenYaml
+from robot_bringup.mujoco_launch import declare_world_arguments, prepare_world_from_context
+
+
+def _resolve_world(context, *, description_dir, defaults):
+    """Select the model, map, Nav2 parameters and localization mode."""
+    prepared = prepare_world_from_context(
+        context, description_dir=description_dir, replaced_defaults=defaults,
+        nav2_params_source=LaunchConfiguration("nav2_config").perform(context),
+    )
+    if prepared is None:
+        map_dir = LaunchConfiguration("map").perform(context)
+        return [
+            SetLaunchConfiguration("map_yaml_file", os.path.join(map_dir, "map.yaml")),
+            SetLaunchConfiguration("use_localization", "false"),
+        ]
+    return [
+        SetLaunchConfiguration("mujoco_model", prepared["model_path"]),
+        SetLaunchConfiguration("map", os.path.dirname(prepared["map_path"])),
+        SetLaunchConfiguration("map_yaml_file", prepared["map_path"]),
+        SetLaunchConfiguration("nav2_config", prepared["params_path"]),
+        SetLaunchConfiguration("use_localization", "true"),
+        LogInfo(msg=f"Prepared world variant {prepared['variant']}: "
+                    f"{prepared['model_path']}; map: {prepared['map_path']}"),
+    ]
 
 
 def generate_launch_description():
@@ -27,6 +62,7 @@ def generate_launch_description():
     default_map_dir = os.path.join(
         pkg_robot_bringup, "config", "map", "empty_floor"
     )
+    default_model = os.path.join(pkg_walkie_description, "mujoco", "scene.xml")
     default_nav2_config = os.path.join(
         pkg_robot_navigation,
         "config",
@@ -47,11 +83,12 @@ def generate_launch_description():
     )
 
     map_dir = LaunchConfiguration("map")
-    map_yaml_file = PathJoinSubstitution([map_dir, "map.yaml"])
+    map_yaml_file = LaunchConfiguration("map_yaml_file")
     nav2_config = LaunchConfiguration("nav2_config")
     keepout_mask_file = LaunchConfiguration("keepout_mask")
     use_keepout_zones = LaunchConfiguration("use_keepout_zones")
     mujoco_model = LaunchConfiguration("mujoco_model")
+    use_localization = LaunchConfiguration("use_localization")
     headless = LaunchConfiguration("headless")
     use_rviz = LaunchConfiguration("use_rviz")
     rviz_config = LaunchConfiguration("rviz_config")
@@ -60,12 +97,14 @@ def generate_launch_description():
     declare_map_arg = DeclareLaunchArgument(
         "map",
         default_value=default_map_dir,
-        description="Full path to the map directory containing map.yaml and keepout.yaml",
+        description="Full path to the map directory containing map.yaml and keepout.yaml "
+                    "(without world)",
     )
     declare_nav2_config_arg = DeclareLaunchArgument(
         "nav2_config",
         default_value=default_nav2_config,
-        description="Full path to the nav2 config YAML file",
+        description="Full path to the nav2 config YAML file. With world, a copy with the "
+                    "AMCL initial pose at the world spawn is used",
     )
     declare_use_keepout_zones_arg = DeclareLaunchArgument(
         "use_keepout_zones",
@@ -84,8 +123,9 @@ def generate_launch_description():
     )
     declare_mujoco_model_arg = DeclareLaunchArgument(
         "mujoco_model",
-        default_value=os.path.join(pkg_walkie_description, "mujoco", "scene.xml"),
-        description="MJCF scene to load. It must include walkie.xml and a plane geom named floor",
+        default_value=default_model,
+        description="MJCF scene to load without world. It must include walkie.xml "
+                    "and a plane geom named floor",
     )
     declare_headless_arg = DeclareLaunchArgument(
         "headless",
@@ -103,20 +143,29 @@ def generate_launch_description():
         description="RViz config file",
     )
 
-    mujoco_launch = IncludeLaunchDescription(
-        PythonLaunchDescriptionSource(
-            os.path.join(pkg_robot_bringup, "launch", "mujoco_omnibot.launch.py")
+    # The world, if any, is prepared once here; the included simulator launch
+    # receives the generated model. world and the spawn arguments are cleared
+    # because the group passes this launch's configurations to the include.
+    mujoco_launch = GroupAction(actions=[
+        IncludeLaunchDescription(
+            PythonLaunchDescriptionSource(
+                os.path.join(pkg_robot_bringup, "launch", "mujoco_omnibot.launch.py")
+            ),
+            launch_arguments={
+                "world": "",
+                "spawn": "",
+                "spawn_pose": "",
+                "mujoco_model": mujoco_model,
+                "headless": headless,
+                "use_rviz": use_rviz,
+                "rviz_config": rviz_config,
+            }.items(),
         ),
-        launch_arguments={
-            "mujoco_model": mujoco_model,
-            "headless": headless,
-            "use_rviz": use_rviz,
-            "rviz_config": rviz_config,
-        }.items(),
-    )
+    ])
 
-    # Odometry-only localization: AMCL would have nothing to match in a world
-    # without walls. omni_wheel_drive_controller publishes odom -> base_footprint.
+    # Odometry-only localization on the empty floor: AMCL would have nothing to
+    # match in a world without walls. omni_wheel_drive_controller publishes
+    # odom -> base_footprint. With a world, AMCL publishes map -> odom.
     map_to_odom = Node(
         package="tf2_ros",
         executable="static_transform_publisher",
@@ -124,6 +173,7 @@ def generate_launch_description():
         output="screen",
         arguments=["--frame-id", "map", "--child-frame-id", "odom"],
         parameters=[{"use_sim_time": True}],
+        condition=UnlessCondition(use_localization),
     )
 
     # Simulation parameter substitutions via RewrittenYaml
@@ -160,7 +210,7 @@ def generate_launch_description():
                     "map": map_yaml_file,
                     "params_file": nav2_rewritten_params,
                     "default_nav_to_pose_bt_xml": bt_xml_path,
-                    "use_localization": "false",
+                    "use_localization": use_localization,
                     "serve_static_map": "true",
                     "use_keepout_zones": use_keepout_zones,
                     "keepout_mask": keepout_mask_file,
@@ -189,6 +239,8 @@ def generate_launch_description():
 
     ld = LaunchDescription()
 
+    for declare_world_arg in declare_world_arguments(nav2=True):
+        ld.add_action(declare_world_arg)
     ld.add_action(declare_map_arg)
     ld.add_action(declare_nav2_config_arg)
     ld.add_action(declare_use_keepout_zones_arg)
@@ -198,6 +250,10 @@ def generate_launch_description():
     ld.add_action(declare_headless_arg)
     ld.add_action(declare_use_rviz_arg)
     ld.add_action(declare_rviz_config_arg)
+    ld.add_action(OpaqueFunction(function=_resolve_world, kwargs={
+        "description_dir": pkg_walkie_description,
+        "defaults": {"mujoco_model": default_model, "map": default_map_dir},
+    }))
 
     ld.add_action(mujoco_launch)
     ld.add_action(map_to_odom)

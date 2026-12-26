@@ -1,0 +1,15 @@
+# Hand poses -> a goal configuration of a MoveIt group, from the null-space DLS IK of package walkie_ik
+# (monopi_ik_server). The IK does not check collisions; MoveIt does when it plans to the result.
+
+string group_name                 # MoveIt group whose joints may move: left_arm, right_arm, left_arm_lift,
+                                  #   right_arm_lift, both_arms, both_arms_lift or whole_body
+string[] link_names               # per target: openarm_<side>_hand or openarm_<side>_hand_tcp
+geometry_msgs/PoseStamped[] poses # per target: the link's pose; an empty frame_id means base_footprint
+---
+bool success                      # every target reached within the tolerances
+string message
+string solver                     # which IK solver reached them ("null-space DLS", "DLS", "DLS, one damping")
+string[] joint_names              # the group's variables (MoveIt names) and their goal values; also set when
+float64[] positions               #   success is false (the closest configuration found)
+float64[] position_errors         # m per target, of the returned configuration
+float64[] rotation_errors         # rad per target

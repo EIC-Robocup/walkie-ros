@@ -18,6 +18,7 @@ find_package(visualization_msgs REQUIRED)
 find_package(moveit_ros_warehouse REQUIRED)
 find_package(moveit_ros_planning REQUIRED)
 find_package(tf2 REQUIRED)
+find_package(walkie_hybrid_planner REQUIRED)   # MonoPi goal IK service type (srv/SolveIK)
 
 add_executable(benchmark_collision src/benchmark_collision.cpp)
 ament_target_dependencies(benchmark_collision
@@ -36,6 +37,7 @@ ament_target_dependencies(commander
   control_msgs
   moveit_msgs
   moveit_core
+  walkie_hybrid_planner
 )
 
 add_executable(pick_and_place_isaac src/pick_and_place_isaac.cpp)

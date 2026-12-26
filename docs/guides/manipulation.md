@@ -51,21 +51,28 @@ Start MoveIt and the controllers for your setup:
 === "MuJoCo"
 
     ```bash
-    pixi run ros2 launch robot_bringup mujoco_omnibot.launch.py
+    pixi run ros2 launch robot_bringup nav_mujoco_omnibot.launch.py world:=chula_pat14_6
     ```
 
     ```bash
     pixi run ros2 launch openarm_bimanual_moveit_config moveit_only.launch.py hardware_type:=mujoco
     ```
 
-    Not tested: MoveIt has not been run with MuJoCo yet.
-    `mujoco_omnibot.launch.py` starts the simulator, `robot_state_publisher`,
-    and the arm, gripper, and lift controllers, so pair it with
-    `moveit_only.launch.py`, which starts only `move_group` and RViz. Add
-    `use_rviz:=false` to `mujoco_omnibot.launch.py` to keep only the MoveIt
-    RViz window. Do not use `moveit_demo.launch.py hardware_type:=mujoco`
-    here: it starts a second `robot_state_publisher` and its own spawners, and
-    on its own it starts no simulator. See [Known issues](#known-issues).
+    With `hardware_type:=mujoco`, MoveIt plans in the `map` frame. It reads
+    the base pose from TF `map -> base_footprint`, so start Nav2
+    (`nav_mujoco_omnibot.launch.py`; any `world:=`, or none) before or with
+    MoveIt. The octomap is on and fixed in `map`, so it lines up with the
+    named world and the Nav2 map. Hybrid planning starts next to
+    `move_group`; see [Hybrid planning](#hybrid-planning).
+    `mujoco_omnibot.launch.py` alone (no Nav2) has no `map` frame: then pass
+    `map_frame:=none` to plan in the robot frame.
+
+    The sim launch starts the simulator, `robot_state_publisher`, and the arm,
+    gripper, and lift controllers, so pair it with `moveit_only.launch.py`,
+    which starts only the MoveIt nodes and RViz. Do not use
+    `moveit_demo.launch.py hardware_type:=mujoco` here: it starts a second
+    `robot_state_publisher` and its own spawners, and on its own it starts no
+    simulator. See [Known issues](#known-issues).
 
 When MoveIt is up, start the commander:
 
@@ -222,6 +229,7 @@ expose them.
 | `execute_plan_group` | empty | Group whose stored plan `/execute_stored_plan` runs |
 | `gripper_speed` | `0.1` from the launch file (`1.0` in code) | Gripper ramp speed; `<= 0` disables the ramp |
 | `grasp_scene_action` | `none` | `grasp`, `place`, or `none`, see [Grippers](#grippers) |
+| `use_monopi` | `false` (launch argument of the same name) | Plan with the [MonoPi pipeline](#with-the-walkie_hybrid-pipeline) and its goal IK, falling back to the old planning |
 
 ??? info "Planning-scene parameters"
     | Parameter | Default | Meaning |
@@ -352,19 +360,24 @@ Paths in this section are relative to `manipulate/openarm_bimanual_moveit_config
 - `moveit_demo.launch.py`: all-in-one. Starts `robot_state_publisher`, the
   ros2_control backend for `hardware_type`, the controller spawners,
   `move_group`, and RViz.
-- `moveit_only.launch.py`: `move_group` and RViz only. Assumes
-  `robot_state_publisher`, ros2_control, and the controllers are already
-  running. Use this one on the real robot, see
-  [On the real robot](#on-the-real-robot).
+- `moveit_only.launch.py`: `move_group` and RViz, plus hybrid planning with
+  `hybrid_planning:=true`, and with a `map_frame` the
+  [whole-body executor](#whole-body-planning). Assumes `robot_state_publisher`, ros2_control,
+  and the controllers are already running. Use this one on the real robot,
+  see [On the real robot](#on-the-real-robot), and in MuJoCo.
 
 | Argument | `moveit_demo` default | `moveit_only` default | Meaning |
 | --- | --- | --- | --- |
 | `hardware_type` | `mock_components` | `mock_components` | ros2_control backend: `mock_components`, `gazebo`, `mujoco`, `real_robot`, `isaac` |
-| `point_cloud_topic` | `/zed_head/zed_node/point_cloud/cloud_registered` | `/zed_head/zed_node/point_cloud/cloud_registered/filtered` | Input of the octomap |
-| `octomap_resolution` | `0.05` | `0.008` | Octomap voxel size, in meters |
+| `point_cloud_topic` | `/zed_head/zed_node/point_cloud/cloud_registered` | `""`: the sensors file's topic | Head camera cloud of the octomap |
+| `octomap_resolution` | `0.05` | `auto`: `0.03` with a `map_frame`, else `0.008` | Octomap voxel size, in meters |
+| `map_frame` | not available | `auto`: `map` for `mujoco`, else `none` | Plan in this frame: the base pose comes from TF `<map_frame> -> base_footprint`, and the octomap is kept in it. `none`: plan in the robot frame, octomap in `base_link` |
+| `hybrid_planning` | not available | `auto`: `true` for `mujoco`, else `false` | Start [hybrid planning](#hybrid-planning) |
 
-The octomap is only enabled for `gazebo` and `real_robot`, because only Gazebo
-and the real robot publish the ZED point cloud.
+The octomap is enabled for `gazebo`, `real_robot`, and `mujoco`, the
+backends that publish a 3D sensor. In MuJoCo it reads only the head camera
+(ZED) cloud, which covers the arms' workspace
+(`config/sensors_3d_mujoco.yaml`).
 
 ??? info "Other launch arguments"
     | Argument | `moveit_demo` default | `moveit_only` default | Meaning |
@@ -394,9 +407,38 @@ and the real robot publish the ZED point cloud.
     `right_use_fake_arm_hardware`.
 
 ??? info "Octomap anchoring and sensor settings"
-    The octomap is anchored to `base_link`, so the voxels move with the
-    mobile base. The sensor settings are in `config/sensors_3d.yaml` (range
-    1.5 m, update rate 5 Hz).
+    Without `map_frame`, the SRDF virtual joint is fixed (`world` to
+    `base_footprint`), MoveIt plans in the robot frame, and the octomap is
+    anchored to `base_link`, so the voxels move with the mobile base. The
+    sensor settings are in `config/sensors_3d.yaml` (range 1.5 m, update rate
+    5 Hz).
+
+    With `map_frame:=map`, the launch file expands the SRDF with a planar
+    virtual joint from `map` to `base_footprint`. MoveIt's state monitor reads
+    it from TF, so the planning frame is `map`, the robot stands at its
+    AMCL/odometry pose, and collision objects and the octomap are in map
+    coordinates. Obstacles stay where they are while the base drives, and
+    the octomap matches the named MuJoCo world, whose world frame is the map
+    frame. In the Chula PAT14-6 room the voxels lie a median 4 cm from the
+    occupied cells of the Nav2 map.
+
+    The MuJoCo sensor (`config/sensors_3d_mujoco.yaml`) is `head_cloud`:
+    `/zed_head/zed_node/point_cloud/cloud_registered`, made by
+    `depth_image_proc` in `mujoco_omnibot.launch.py` from the head camera
+    depth image. Range 2.5 m, at most 5 Hz, every 16th point
+    (`point_subsample: 16`, about 14k of 230k points; with 4 the octomap
+    updated at only about 1 Hz). Pixels with no hit are points at about
+    110 m; beyond `max_range` they only clear free space.
+    `PointCloudOctomapUpdater` also removes the robot with MoveIt's shape
+    mask. The depth image updater is not used: its OpenGL mesh filter does
+    not drop the 110 m no-hit pixels and marks them as obstacles. The head
+    3D lidar is not used for the octomap.
+
+    The octomap reaches the hybrid planners in `/monitored_planning_scene`.
+    At 2 cm it grows to several MB as more of the room is seen (about 13 MB/s
+    in the Chula room), which is fine on one machine. Raise
+    `octomap_resolution` if the scene has to cross the network, or call
+    `/clear_octomap`.
 
 ??? info "Other launch files in the package"
     | File | Purpose |
@@ -411,6 +453,8 @@ The groups are defined in `config/openarm_bimanual.srdf`:
 - Arms: `left_arm`, `right_arm`, `both_arms`.
 - Arms with the lift: `left_arm_lift`, `right_arm_lift`, `both_arms_lift`.
 - Grippers: `left_gripper`, `right_gripper`.
+- Base, lift, and arms: `whole_body`, only with a `map_frame`; see
+  [Whole-body planning](#whole-body-planning).
 
 ??? info "Chains and joints of each group"
     | Group | Contents | Includes the lift |
@@ -421,6 +465,7 @@ The groups are defined in `config/openarm_bimanual.srdf`:
     | `right_arm_lift` | chain `base_link` to `openarm_right_hand` | yes |
     | `both_arms` | `left_arm` and `right_arm` | no |
     | `both_arms_lift` | `left_arm_lift` and `right_arm_lift` | yes |
+    | `whole_body` | joint `virtual_joint` (planar: `x`, `y`, `theta` in `map_frame`) and `both_arms_lift` | yes |
     | `left_gripper` | joint `openarm_left_finger_joint1` | no |
     | `right_gripper` | joint `openarm_right_finger_joint1` | no |
 
@@ -431,6 +476,7 @@ Named states, for `go_to_home` and for the MoveIt RViz panel:
 | `home`, `hands_up`, `standby`, `basket`, `basket_hold` | all six arm groups |
 | `pre-place` | `left_arm`, `both_arms`, `left_arm_lift`, `both_arms_lift` |
 | `tray` | `both_arms`, `both_arms_lift` |
+| all of the above | `whole_body`, only with `moveit_hybrid.launch.py`, which copies them from `both_arms_lift`; the base is not part of them |
 | `open` (0.044), `half_closed` (0.022), `closed` (0) | `left_gripper`, `right_gripper` |
 
 ??? info "Lift heights in named states and other SRDF contents"
@@ -553,14 +599,200 @@ the largest gain.
       are skipped. Regenerate them with the Setup Assistant after model
       changes.
     - **Octomap:** `octomap_resolution` launch argument (0.05 m for
-      `moveit_demo`, 0.008 m for `moveit_only`) and
+      `moveit_demo`; for `moveit_only` 0.03 m with a `map_frame`, else 0.008 m) and
       `/toggle_octomap_collision`. A finer octomap has more voxels to check.
+
+## Hybrid planning
+
+`moveit_only.launch.py hybrid_planning:=true` (the default for
+`hardware_type:=mujoco`) starts MoveIt
+[hybrid planning](https://moveit.picknik.ai/main/doc/examples/hybrid_planning/hybrid_planning_tutorial.html)
+next to `move_group`. A global planner (OMPL) plans the whole motion. A
+local planner then follows it at 10 Hz and checks the rest of the path
+against the current planning scene, including the octomap and collision
+objects, at every step. When the path collides it holds the arms where they
+are and the global planner replans from there.
+
+Send a `moveit_msgs/action/HybridPlanner` goal to `/run_hybrid_planning`:
+
+- `planning_group`: `both_arms_lift`, the only group the local planner runs
+  (`local_planner.group_name` in `config/hybrid_planner.yaml`).
+- `motion_sequence.items`: one item; its `req` is a normal
+  `MotionPlanRequest` with `group_name: both_arms_lift`,
+  `pipeline_id: ompl`, goal constraints, planning time and scaling.
+
+`move_group` and its RViz panel keep working as before.
+
+??? info "How the hybrid planning nodes are wired"
+    | Node | Process | Role |
+    | --- | --- | --- |
+    | `global_planner` | `hybrid_global_planner_container` | `MoveItPlanningPipeline` (OMPL). Reads `move_group`'s `/monitored_planning_scene` |
+    | `local_planner` | `hybrid_planning_container` | `SimpleSampler` + `ForwardTrajectory` (`stop_before_collision: true`). Reads `/monitored_planning_scene` |
+    | `hybrid_planning_manager` | `hybrid_planning_container` | `ReplanInvalidatedTrajectory`: replans when the local planner reports a collision ahead or gets stuck |
+    | `hybrid_planning_relay` | own process | Fixes the global trajectory start state and splits the local solution per controller (below) |
+
+    `move_group` is the only node that builds the octomap; the hybrid
+    planners get it in the scene diffs. The parameters are in
+    `config/hybrid_planner.yaml` (not `*_planning.yaml`, which
+    `MoveItConfigsBuilder` would load as a planning pipeline).
+
+    Workarounds for `moveit_hybrid_planning` 2.12.4, all in
+    `moveit_only.launch.py` and `scripts/hybrid_planning_relay.py`:
+
+    - The global planner ignores the topics of
+      `planning_scene_monitor_options`: it listens to `/planning_scene` and
+      publishes `monitored_planning_scene`, on `move_group`'s topic. Its own
+      container remaps these process-wide (the scene monitor runs on an
+      internal node that component remappings do not reach).
+    - The global planner publishes its trajectory with an empty start state.
+      The local planner would check every waypoint with the base at the map
+      origin and the other joints at zero, so it would miss every obstacle.
+      The relay fills the start state from `/joint_states` and TF and
+      republishes it on `/hybrid_planning/global_trajectory`, which the local
+      planner and the manager read.
+    - The local planner publishes one trajectory with all 15 joints, one
+      waypoint at a time, with velocities and `time_from_start` 0. The relay
+      sends each controller its own joints, positions only, due in 0.05 s,
+      because a `joint_trajectory_controller` rejects other joints and a
+      final point with a non-zero velocity.
+    - `ForwardTrajectory` aborts as stuck after its commanded waypoint repeats
+      5 times, counted over the whole motion. The 10 Hz rate matches the
+      trajectory's 0.1 s waypoint spacing, and the 0.05 s `point_duration`
+      keeps the robot close enough that waypoints rarely repeat. When the lift
+      lags, an abort triggers a replan, which costs a second or two. In the
+      Chula room a move of both arms and 0.1 m of lift took 7 to 9 s with 1 to 2
+      replans (11 to 13 s and up to 4 replans with 0.1 s).
+    - When a replan fails while the local planner still holds the arms (for
+      example an obstacle on the robot), the manager aborts the goal and then
+      aborts it again on the next event, which throws and ends its process.
+      Both containers are respawned by the launch file (`respawn`, components
+      reloaded on every start), so hybrid planning is back about 2 s later;
+      the client has already received the abort.
+
+## Whole-body planning
+
+With a `map_frame` (the default for `hardware_type:=mujoco`), the SRDF group
+`whole_body` plans the base, the lift and both arms as one motion. Its base is
+the planar `virtual_joint` (`x`, `y`, `theta` in `map`; velocity limits in
+`config/joint_limits.yaml`). `move_group` plans it but cannot execute it,
+because no controller owns the virtual joint. `moveit_only.launch.py`
+therefore starts `whole_body_executor`, which runs the planned trajectory.
+
+1. Plan only: a `MoveGroup` goal on `/move_action` with `group_name: whole_body`,
+   `plan_only: true`, joint goals including `virtual_joint/x`, `virtual_joint/y`
+   and `virtual_joint/theta`, and `workspace_parameters` set to a small box around
+   the base's start and goal. OMPL samples the base only inside that box.
+2. Execute: send the `planned_trajectory` as a `moveit_msgs/action/ExecuteTrajectory`
+   goal to `/whole_body_executor/execute_trajectory`.
+
+The interactive MonoPi demo (`walkie_monopi_demo`, see
+[With the MonoPi pipeline](#with-the-walkie_hybrid-pipeline)) plans
+`whole_body` goals this way.
+
+??? info "How whole_body_executor runs a trajectory"
+    One trajectory clock drives both parts:
+
+    - Base: the trajectory's base pose is tracked on TF `map -> base_footprint`
+      (feed-forward velocity plus a proportional correction), published as
+      `TwistStamped` on `/cmd_vel`, the `twist_mux` input `common` (priority 5,
+      below Nav2, joystick and keyboard). It bypasses Nav2's velocity smoother
+      and collision monitor, which would stop the base next to the furniture
+      it must reach.
+    - Lift and arms: every cycle (50 Hz), the point 0.1 s ahead on the clock goes
+      to each `FollowJointTrajectory` controller's `joint_trajectory` topic.
+
+    When the base falls behind its reference by 5 to 15 cm, the clock slows
+    down to a stop, so the arms wait for the base. The goal succeeds when the
+    base is within 2 cm and 0.02 rad of its final pose and every joint within
+    0.05 (the MuJoCo position controllers keep about 0.01 rad of steady-state
+    error); it fails 5 s after the trajectory's end otherwise. Parameters are at
+    the top of `scripts/whole_body_executor.py`.
+
+    Collisions are MoveIt's: the executor does not check them again.
+
+### With the MonoPi pipeline { #with-the-walkie_hybrid-pipeline }
+
+The package `walkie_hybrid_planner` (in `manipulate/monopi/`) adds the planning
+pipeline `MonoPi`: a GPU trajectory optimizer proposes the path, MoveIt
+checks it against the planning scene, and OMPL RRT-Connect (the `ompl`
+pipeline's settings) plans whatever the optimizer does not solve. The default
+pipeline stays `ompl`; a request chooses the new one with
+`pipeline_id: MonoPi` (C++: `setPlanningPipelineId("MonoPi")`).
+
+Start MoveIt with its launch file instead of `moveit_only.launch.py` (same
+arguments; it runs `moveit_only.launch.py` unchanged, adds the pipeline and
+starts the optimizer). The Chula PAT14-6 demo, from the repository root:
+
+```bash
+pixi run ros2 run rmw_zenoh_cpp rmw_zenohd
+pixi run ros2 launch robot_bringup mujoco_omnibot.launch.py world:=chula_pat14_6 spawn_pose:="2.4 -6.6 180"
+pixi run ros2 run walkie_hybrid_planner ground_truth_localization.py
+pixi run ros2 launch walkie_hybrid_planner moveit_hybrid.launch.py hardware_type:=mujoco
+pixi run ros2 run walkie_hybrid_planner chula_demo.py
+```
+
+The demo runs without Nav2: `ground_truth_localization.py` (simulation only)
+publishes `map` -> `odom` from MuJoCo's ground-truth pose
+(`/ground_truth/free_joint_states`, plugin `ground_truth` in
+`bringup/config/mujoco/mujoco_plugins.yaml`), so localization error does not
+mix into the planner test. With AMCL the robot ended about 12 cm off after the
+2 m drive.
+
+To try the planner by hand, start the interactive demo instead: drag Walkie's
+hands and base in RViz in front of a table with a box (how to use it:
+[`simulation/monopi_demo/README.md`](https://github.com/EIC-Robocup-2026/walkie-ros/blob/main/simulation/monopi_demo/README.md)).
+
+```bash
+pixi run ros2 run rmw_zenoh_cpp rmw_zenohd
+pixi run ros2 launch walkie_monopi_demo monopi_demo.launch.py
+```
+
+On the real robot, `monopi_robot.launch.py` gives the same markers and modes. It
+replaces `moveit_only.launch.py`, plans in the `odom` frame at 10 % speed, and
+needs only the lift node and `real_omnibot.launch.py`:
+
+```bash
+pixi run ros2 launch walkie_monopi_demo monopi_robot.launch.py
+```
+
+With a broken left arm, add `arms:=right`: the left arm is then not checked,
+planned or commanded. Secure it first, because it still hangs on the lift.
+
+!!! warning "The base bypasses the collision monitor"
+    Whole-body motions drive the wheels through `/cmd_vel`, which does not pass
+    Nav2's collision monitor. Keep someone at the power switch. An
+    earlier version ran on the real robot with the right arm only; the current
+    speed, plan-only and camera margin changes were tested with a fake robot.
+
+The optimizer needs an NVIDIA GPU and the package's own PyTorch venv (one-time
+setup), and its first start compiles for a few minutes; until it is ready,
+every request goes to OMPL. Setup, parameters and how it works:
+[`manipulate/monopi/walkie_hybrid_planner/README.md`](https://github.com/EIC-Robocup-2026/walkie-ros/blob/main/manipulate/monopi/walkie_hybrid_planner/README.md).
+
+The commander uses MonoPi when it is started with `use_monopi:=true`
+(MoveIt must be started with `moveit_hybrid.launch.py`):
+
+```bash
+pixi run ros2 launch openarm_bimanual_commander_cpp commander.launch.py use_monopi:=true
+```
+
+This also starts the goal IK `monopi_ik_server` (package `walkie_ik`, service
+`/monopi_ik/solve`: null-space DLS, collision-checked with
+`/check_state_validity`). Joint and named goals then use pipeline `MonoPi`;
+single-arm pose goals are solved by the goal IK into a `MonoPi` joint goal.
+A goal that fails either step falls back to the old pose target with the
+default pipeline. The real-robot steps are in
+[`manipulate/monopi/README.md`](https://github.com/EIC-Robocup-2026/walkie-ros/blob/main/manipulate/monopi/README.md).
 
 ## Known issues
 
 | Issue | Effect | Workaround |
 | --- | --- | --- |
-| MoveIt with `hardware_type:=mujoco` is untested, and `moveit_demo.launch.py` does not start the MuJoCo simulator (`mujoco_ros2_control`) | `moveit_demo.launch.py` starts no `ros2_control_node`. The spawners have no timeout and wait forever | Start `mujoco_omnibot.launch.py` in `robot_bringup` ([MuJoCo Simulation: Run with ROS 2](simulation-mujoco.md#run-with-ros-2)), then `moveit_only.launch.py hardware_type:=mujoco`. Untested. |
+| `moveit_demo.launch.py` does not start the MuJoCo simulator (`mujoco_ros2_control`) | `moveit_demo.launch.py` starts no `ros2_control_node`. The spawners have no timeout and wait forever | Start `nav_mujoco_omnibot.launch.py` or `mujoco_omnibot.launch.py` in `robot_bringup` ([MuJoCo Simulation: Run with ROS 2](simulation-mujoco.md#run-with-ros-2)), then `moveit_only.launch.py hardware_type:=mujoco` |
+| After a failed replan, `hybrid_planning_container` exits (`terminate called ... invalid transition from state ABORTED`) | The goal is aborted with `Global planner failed to find a solution`. The launch file restarts the container; for about 2 s `/run_hybrid_planning` is not available | Send the goal again after the restart |
+| The hybrid local planner checks each waypoint with the base where it was at planning time | While Nav2 drives the base during an arm motion, the path check uses the old base pose; only obstacles near that pose stop the arms | Keep base and arm motions short, or replan after the base moves |
+| The MuJoCo head camera's depth image (`mujoco_ros2_control` 0.1.2 `CameraPlugin`) is about 15 % short: at 1 to 4 m, floor pixels read 0.85 of the true depth. MuJoCo's own renderer is correct at the same pose | The octomap marks the floor as a layer at about z = 0.17 m, and every obstacle appears closer to the camera than it is | None yet. Whole-body plans ignore the octomap for the base links. Phantom voxels stay in the free space in front of what the camera saw; when the robot moves into it, plans fail on `<octomap>` vs an `openarm_*` link. `ros2 service call /clear_octomap std_srvs/srv/Empty` removes them |
+| A whole-body goal ends with the base on target in TF, then AMCL corrects `map -> odom` | The base and hands end a few centimetres (up to about 10 cm) from the planned map pose after AMCL's next update | Execute again from the corrected pose |
 | The description has no `isaac` ros2_control block | With `hardware_type:=isaac` the URDF has no hardware, so no controller starts | None in this repository |
 | `moveit_demo_with_commander.launch.py` passes xacro arguments the description does not declare, and has no `right_joint2_fixed` | With `hardware_type:=real_robot` both arms stay mock, and `right_joint2_fixed` cannot be set | Use `moveit_demo.launch.py` plus `commander.launch.py` |
 | `commander.launch.py` does not set `use_sim_time` | In Gazebo, `move_group` and the controllers use simulation time but the commander does not, so it can fail to get the current robot state | Add `{"use_sim_time": True}` to the commander's `parameters` in `commander.launch.py` |
@@ -573,6 +805,7 @@ the largest gain.
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | `moveit_only.launch.py` in Gazebo builds no octomap | The default `point_cloud_topic` is the filtered cloud, which only the real robot publishes | Pass `point_cloud_topic:=/zed_head/zed_node/point_cloud/cloud_registered` |
+| `move_group` warns `Unable to update multi-DOF joint 'virtual_joint'` and `Missing virtual_joint`; plans fail | With `map_frame:=map` (the MuJoCo default) MoveIt needs TF `map -> base_footprint`, and nothing publishes `map` | Start Nav2 (`nav_mujoco_omnibot.launch.py`), or pass `map_frame:=none` |
 | `*_lift` plans fail to execute on the real robot | Nothing serves `lift_controller/follow_joint_trajectory`: the lift homing node is not running, or runs with `mock:=true` | Start `lift_homing.launch.py` without `mock`, or plan with `left_arm`, `right_arm`, or `both_arms` |
 
 More fixes are collected in [Troubleshooting](../troubleshooting.md).
