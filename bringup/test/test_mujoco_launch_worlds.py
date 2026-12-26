@@ -77,13 +77,18 @@ def _arguments(include, context):
 
 
 @pytest.fixture
-def prepared_world(monkeypatch):
+def prepared_world(monkeypatch, tmp_path):
     calls = []
+    prepared_params = tmp_path / "nav2.yaml"
+    prepared_params.write_text(
+        "amcl:\n  ros__parameters:\n    use_sim_time: false\n"
+        "    from_prepared_world: true\n"
+    )
 
     def prepare_world(**kwargs):
         calls.append(kwargs)
         return dict(PREPARED, params_path=(
-            None if kwargs["nav2_params_source"] is None else PREPARED["params_path"]
+            None if kwargs["nav2_params_source"] is None else str(prepared_params)
         ))
 
     monkeypatch.setattr(world_loader, "prepare_world", prepare_world)
@@ -101,16 +106,20 @@ def test_room_uses_amcl_and_prepares_only_once(prepared_world):
     assert call["spawn"] == "living-room"
     assert call["spawn_pose"] is None
     assert call["worlds_dir"] is None
-    assert str(call["nav2_params_source"]).endswith("nav2_mppi_walkie_sim_params.yaml")
-    assert _active_nodes(actions, context) == []
+    assert str(call["nav2_params_source"]).endswith("nav2_mppi_walkie_params.yaml")
+    assert [node.node_executable for node in _active_nodes(actions, context)] == [
+        "nav_commander.py"
+    ]
     simulator, navigation = _includes(actions)
     nav_args = _arguments(navigation, context)
-    assert nav_args["use_localization"] == "True"
+    assert nav_args["use_localization"] == "true"
     assert nav_args["map"] == PREPARED["map_path"]
-    assert nav_args["params_file"] == PREPARED["params_path"]
-    assert nav_args["use_keepout_zones"] == "False"
-    assert nav_args["use_speed_zones"] == "False"
-    assert nav_args["use_composition"] == "False"
+    rewritten = yaml.safe_load(Path(nav_args["params_file"]).read_text())
+    assert rewritten["amcl"]["ros__parameters"]["from_prepared_world"] is True
+    assert rewritten["amcl"]["ros__parameters"]["use_sim_time"] is True
+    assert nav_args["use_keepout_zones"] == "false"
+    assert nav_args["use_speed_zones"] == "false"
+    assert nav_args["use_composition"] == "false"
 
     # Resolve the nested simulator launch as well. It receives the generated
     # model, with world/spawn cleared, and must not call preparation again.
@@ -136,30 +145,44 @@ def test_empty_floor_retains_static_map_odom(prepared_world):
     context, actions = _resolve(_load("nav_mujoco_omnibot"))
     assert prepared_world == []
     nodes = _active_nodes(actions, context)
-    assert [node.node_executable for node in nodes] == ["static_transform_publisher"]
+    assert [node.node_executable for node in nodes] == [
+        "static_transform_publisher", "nav_commander.py"
+    ]
     simulator, navigation = _includes(actions)
     assert _arguments(simulator, context)["mujoco_model"].endswith("/mujoco/scene.xml")
     nav_args = _arguments(navigation, context)
-    assert nav_args["use_localization"] == "False"
-    assert nav_args["map"].endswith("/config/map/empty_floor.yaml")
-    assert nav_args["params_file"].endswith("nav2_mppi_walkie_sim_params.yaml")
+    assert nav_args["use_localization"] == "false"
+    assert nav_args["map"].endswith("/config/map/empty_floor/map.yaml")
+    assert context.launch_configurations["nav2_config"].endswith(
+        "nav2_mppi_walkie_params.yaml"
+    )
+    rewritten = yaml.safe_load(Path(nav_args["params_file"]).read_text())
+    assert rewritten["amcl"]["ros__parameters"]["use_sim_time"] is True
 
 
-def test_explicit_paths_still_work_without_world(prepared_world):
+def test_explicit_paths_still_work_without_world(prepared_world, tmp_path):
+    custom_nav2 = tmp_path / "custom-nav2.yaml"
+    custom_nav2.write_text(
+        "amcl:\n  ros__parameters:\n    use_sim_time: false\n"
+        "    custom_marker: true\n"
+    )
     context, actions = _resolve(
         _load("nav_mujoco_omnibot"), mujoco_model="/tmp/custom.xml",
-        map="/tmp/custom.yaml", params_file="/tmp/custom-nav2.yaml",
+        map="/tmp/custom_map_dir", nav2_config=str(custom_nav2),
     )
     simulator, navigation = _includes(actions)
     assert prepared_world == []
     assert _arguments(simulator, context)["mujoco_model"] == "/tmp/custom.xml"
-    assert _arguments(navigation, context)["map"] == "/tmp/custom.yaml"
-    assert _arguments(navigation, context)["params_file"] == "/tmp/custom-nav2.yaml"
+    nav_args = _arguments(navigation, context)
+    assert nav_args["map"] == "/tmp/custom_map_dir/map.yaml"
+    rewritten = yaml.safe_load(Path(nav_args["params_file"]).read_text())
+    assert rewritten["amcl"]["ros__parameters"]["custom_marker"] is True
+    assert rewritten["amcl"]["ros__parameters"]["use_sim_time"] is True
 
 
 def test_world_mode_matches_amcl_in_the_given_params_file(prepared_world):
     _resolve(_load("nav_mujoco_omnibot"), world="chula_pat14_6",
-             params_file="/tmp/custom-nav2.yaml")
+             nav2_config="/tmp/custom-nav2.yaml")
     assert str(prepared_world[0]["nav2_params_source"]) == "/tmp/custom-nav2.yaml"
 
 
