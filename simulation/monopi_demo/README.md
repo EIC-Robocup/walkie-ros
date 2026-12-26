@@ -143,10 +143,15 @@ Terminal 2 shows who made each plan:
 | `default_pipeline` | `MonoPi` | Planner of the markers: `MonoPi` or `ompl` |
 | `headless` | `false` | `true`: no MuJoCo window |
 | `use_rviz` | `true` | |
+| `real_meshes` | `true` | MuJoCo draws the robot with the real robot's meshes and colours. `false`: the low-poly arms, lighter for the graphics card |
 | `optimizer_device` | `cuda` | `cpu` works, but most plans then time out into OMPL |
 | `head_tilt` | `0.65` | Head camera angle in rad, positive is down. With less, the camera misses the table's front edge |
 | `ground_filter_z` | `0.25` | Obstacles below this height (m) are ignored |
 | `start_delay` | `15.0` | Seconds before MoveIt starts; the simulation must be up |
+
+With `real_meshes` the first start converts the meshes (about 15 seconds, once) into `~/.ros/monopi_demo`. Collisions and
+masses are the same either way. The head 3D lidar then runs at 2 Hz instead of 12, because it slows the simulation with
+the detailed meshes and the demo does not use it.
 
 ## Change the scene
 
@@ -176,6 +181,7 @@ MoveIt only knows obstacles the head camera has seen, and ignores anything withi
 |---|---|
 | `launch/monopi_robot.launch.py` | The same interface on the real robot |
 | `launch/monopi_demo.launch.py` | Starts the simulation, localization from ground truth, MoveIt with MonoPi, and RViz |
+| `walkie_monopi_demo/real_meshes.py` | Writes a copy of `walkie.xml` with the real robot's meshes (`real_meshes:=true`) |
 | `scripts/hand_teleop.py` | The markers. Goals come from the DLS IK of package `walkie_ik` (`manipulate/monopi/walkie_ik`): null-space DLS, then two plainer solvers if it stops short (`cascade.py`) |
 | `scripts/base_trajectory_controller.py` | Drives the base along `whole_body` trajectories on `/cmd_vel` |
 | `scripts/ground_filter.py` | Removes the floor and the robot from the camera cloud before MoveIt's octomap |

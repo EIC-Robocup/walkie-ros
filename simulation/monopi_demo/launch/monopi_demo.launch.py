@@ -8,29 +8,49 @@ hand and base markers to drag. No Nav2: map -> odom comes from MuJoCo's ground t
 How to use it: simulation/monopi_demo/README.md.
 """
 import os
+from pathlib import Path
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, ExecuteProcess, GroupAction, IncludeLaunchDescription, TimerAction
+from launch.actions import (DeclareLaunchArgument, ExecuteProcess, GroupAction, IncludeLaunchDescription, LogInfo,
+                            OpaqueFunction, TimerAction)
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
+from robot_bringup import mujoco_launch, world_loader
+from walkie_monopi_demo import real_meshes
 
 SHARE = get_package_share_directory("walkie_monopi_demo")
 
 
-def generate_launch_description():
+def _simulation(context):
+    """The MuJoCo launch with world table_box; real_meshes:=true draws the robot with the real robot's meshes."""
+    arguments = {"headless": LaunchConfiguration("headless"), "use_rviz": "false"}     # MoveIt's RViz below
+    actions = []
+    worlds = os.path.join(SHARE, "worlds")
+    if LaunchConfiguration("real_meshes").perform(context).lower() in ("true", "1"):
+        description = Path(get_package_share_directory("walkie_description"))
+        cache = Path(mujoco_launch.default_world_output_dir()).parent / "monopi_demo"
+        robot = cache / "robot" / "walkie.xml"
+        links = real_meshes.write_robot(description, robot, cache / "meshes")
+        world = world_loader.prepare_world(
+            world="table_box", variant=None, worlds_dir=worlds, output_dir=cache / "worlds", robot_path=robot,
+            wheel_scene_path=description / "mujoco" / "scene.xml")
+        arguments["mujoco_model"] = world["model_path"]
+        actions.append(LogInfo(msg=f"MuJoCo shows the real robot's meshes ({len(links)} links): {world['model_path']}"))
+    else:
+        arguments.update({"world": "table_box", "worlds_dir": worlds})
     sim = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
             os.path.join(get_package_share_directory("robot_bringup"), "launch", "mujoco_omnibot.launch.py")),
-        launch_arguments={
-            "world": "table_box",
-            "worlds_dir": os.path.join(SHARE, "worlds"),
-            "headless": LaunchConfiguration("headless"),
-            "use_rviz": "false",          # MoveIt's RViz below
-        }.items(),
+        launch_arguments=arguments.items(),
     )
+    # Scoped group: the sim's use_rviz:=false must not reach the MoveIt include.
+    return [*actions, GroupAction([sim], scoped=True, forwarding=True)]
+
+
+def generate_launch_description():
     # map -> odom from MuJoCo's ground truth (no Nav2 / AMCL in this scene)
     localization = Node(package="walkie_hybrid_planner", executable="ground_truth_localization.py",
                         output="screen")
@@ -77,8 +97,9 @@ def generate_launch_description():
                               description="camera points below this height [m, map] are dropped before the octomap"),
         DeclareLaunchArgument("default_pipeline", default_value="MonoPi",
                               description="pipeline RViz and requests without pipeline_id use (or ompl)"),
-        # Scoped groups: the sim's use_rviz:=false must not reach the MoveIt include.
-        GroupAction([sim], scoped=True, forwarding=True),
+        DeclareLaunchArgument("real_meshes", default_value="true",
+                              description="MuJoCo draws the robot with the real robot's meshes; false: low-poly, lighter to draw"),
+        OpaqueFunction(function=_simulation),
         localization,
         base_controller,
         ground_filter,
