@@ -45,6 +45,15 @@ planner_configs:
   RRTConnect:
     type: geometric::RRTConnect
     range: 0.0
+  # For the whole_body* groups: the commander's whole_body_planner_id. range is the longest step of
+  # one tree extension, in the group's joint-space distance. With 0.0 OMPL takes a fifth of the
+  # space's extent, so one step can cross most of the base's box, and the base takes long detours.
+  # 2.0 cuts the joint travel of the plans by a third to a half, but more of them fail
+  # ValidateSolution. The commander plans those again; a client that does not is better off with
+  # RRTConnect, the groups' default.
+  RRTConnectWholeBody:
+    type: geometric::RRTConnect
+    range: 2.0
   RRT:
     type: geometric::RRT
     range: 0.0
@@ -149,6 +158,7 @@ whole_body:
   default_planner_config: RRTConnect
   planner_configs:
     - RRTConnect
+    - RRTConnectWholeBody
     - RRT
     - RRTstar
     - BKPIECE
@@ -159,6 +169,7 @@ whole_body_left_arm:
   default_planner_config: RRTConnect
   planner_configs:
     - RRTConnect
+    - RRTConnectWholeBody
     - RRT
     - RRTstar
     - BKPIECE
@@ -169,6 +180,7 @@ whole_body_right_arm:
   default_planner_config: RRTConnect
   planner_configs:
     - RRTConnect
+    - RRTConnectWholeBody
     - RRT
     - RRTstar
     - BKPIECE
@@ -179,6 +191,7 @@ whole_body_both_arms:
   default_planner_config: RRTConnect
   planner_configs:
     - RRTConnect
+    - RRTConnectWholeBody
     - RRT
     - RRTstar
     - BKPIECE

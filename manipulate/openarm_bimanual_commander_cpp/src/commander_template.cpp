@@ -154,7 +154,12 @@ public:
         // (shorter, smoother paths) but never early-exits — it burns the FULL
         // planning-time budget every call, so it needs a larger arm_planning_time
         // to converge. Both are ROS params so you can switch/retune live.
+        // The whole_body* groups have a planner of their own, see RRTConnectWholeBody there. It finds a path
+        // in a fraction of a second. More attempts per request would use up the planning time and pick the
+        // shortest path before it is checked; planJointGoal asks again only when needed.
         std::string planner_id = node_->declare_parameter<std::string>("planner_id", "RRTConnect");
+        std::string whole_body_planner_id =
+            node_->declare_parameter<std::string>("whole_body_planner_id", "RRTConnectWholeBody");
         double arm_planning_time = node_->declare_parameter<double>("arm_planning_time", 5.0);
         plan_only_ = node_->declare_parameter<bool>("plan_only", false);
         node_->declare_parameter<std::string>("execute_plan_group", "");
@@ -163,9 +168,9 @@ public:
         // gripper groups) and the short 1 s budget.
         for (auto & [name, grp] : arm_groups_)
         {
-            grp->setPlannerId(planner_id);
+            grp->setPlannerId(movesBase(name) ? whole_body_planner_id : planner_id);
             grp->setPlanningTime(arm_planning_time);
-            grp->setNumPlanningAttempts(10000);
+            grp->setNumPlanningAttempts(movesBase(name) ? 1 : 10000);
         }
         for (auto & grp : {left_gripper_, right_gripper_})
         {
@@ -456,7 +461,7 @@ public:
 
         // --- Make planner_id / arm_planning_time / speed scaling retune LIVE ---
         // gripper_speed and grasp_scene_action are re-read per command, but
-        // planner_id, arm_planning_time and the two scaling factors persist on
+        // the planner ids, arm_planning_time and the two scaling factors persist on
         // each MoveGroupInterface, so instead we re-apply them to the arm groups
         // whenever they change via
         // `ros2 param set <commander_node> planner_id RRTstar` (or any of the
@@ -483,11 +488,12 @@ public:
                 bool table_changed = false;
                 bool octomap_changed = false;
                 for (const auto & p : params) {
-                    if (p.get_name() == "planner_id") {
+                    if (p.get_name() == "planner_id" || p.get_name() == "whole_body_planner_id") {
                         for (auto & [group_name, grp] : arm_groups_)
-                            grp->setPlannerId(p.as_string());
-                        RCLCPP_INFO(node_->get_logger(),
-                                    "planner_id -> '%s' (live)", p.as_string().c_str());
+                            if (movesBase(group_name) == (p.get_name() == "whole_body_planner_id"))
+                                grp->setPlannerId(p.as_string());
+                        RCLCPP_INFO(node_->get_logger(), "%s -> '%s' (live)",
+                                    p.get_name().c_str(), p.as_string().c_str());
                     } else if (p.get_name() == "arm_planning_time") {
                         for (auto & [group_name, grp] : arm_groups_)
                             grp->setPlanningTime(p.as_double());
@@ -1185,6 +1191,12 @@ public:
         return group_name.rfind("whole_body_", 0) == 0;
     }
 
+    // --- Helper: the group of the same arms and the lift, without the base ---
+    static std::string withoutBase(const std::string & group_name)
+    {
+        return group_name.substr(std::string("whole_body_").size()) + "_lift";
+    }
+
     // One pose for one hand: false, with the reason logged, where that cannot be planned.
     bool acceptsPoseGoal(const std::string & group_name, bool cartesian_path)
     {
@@ -1218,15 +1230,28 @@ public:
 
     // Plan to the group's current joint target. With use_monopi the request names pipeline monopi_pipeline_
     // (whose plugin falls back to OMPL by itself); the pipeline id is reset afterwards.
+    // move_group rejects a path that hits something once it is timed, and another try often passes. Its error
+    // code is the same as for finding no path, so every goal gets a second try, and more while the planning
+    // time lasts: a whole_body* group fails in a fraction of a second, an arm group takes all of it.
     bool planJointGoal(std::shared_ptr<MoveGroupInterface> group, MoveGroupInterface::Plan & plan)
     {
-        if (!useMonoPi())
-            return group->plan(plan) == moveit::core::MoveItErrorCode::SUCCESS;
-        group->setPlanningPipelineId(monopi_pipeline_);
-        const bool ok = group->plan(plan) == moveit::core::MoveItErrorCode::SUCCESS;
-        group->setPlanningPipelineId("");
-        RCLCPP_INFO(node_->get_logger(), "[%s] %s plan %s", group->getName().c_str(),
-                    monopi_pipeline_.c_str(), ok ? "found" : "failed");
+        constexpr int kMinTries = 2;
+        constexpr int kMaxTries = 10;      // a start in collision fails at once, every time
+        const bool monopi = useMonoPi();
+        const auto start = std::chrono::steady_clock::now();
+        const auto budget = std::chrono::duration<double>(group->getPlanningTime());
+        if (monopi) group->setPlanningPipelineId(monopi_pipeline_);
+        bool ok = false;
+        int tries = 0;
+        do {
+            ok = group->plan(plan) == moveit::core::MoveItErrorCode::SUCCESS;
+            ++tries;
+        } while (!ok && tries < kMaxTries
+                 && (tries < kMinTries || std::chrono::steady_clock::now() - start < budget));
+        if (monopi) group->setPlanningPipelineId("");
+        RCLCPP_INFO(node_->get_logger(), "[%s] %s plan %s after %d %s", group->getName().c_str(),
+                    monopi ? monopi_pipeline_.c_str() : "default", ok ? "found" : "failed", tries,
+                    tries == 1 ? "try" : "tries");
         return ok;
     }
 
@@ -1313,10 +1338,24 @@ public:
     }
 
     // Plan to poses that only the MonoPi goal IK can solve: a whole_body* group, or both hands.
+    // A whole_body* group drives only where the arms and the lift cannot get there alone. The IK would move
+    // the base a few centimetres for almost any pose, and every drive shifts the localization that the
+    // caller's map poses came from.
     bool planIkGoal(std::shared_ptr<MoveGroupInterface> group, const std::string & group_name,
                     const std::vector<std::string> & links,
                     const std::vector<geometry_msgs::msg::PoseStamped> & poses, MoveGroupInterface::Plan & plan)
     {
+        if (movesBase(group_name)) {
+            const std::string arms = withoutBase(group_name);
+            auto arms_group = getGroup(arms);
+            arms_group->setStartStateToCurrentState();
+            if (planIkGoal(arms_group, arms, links, poses, plan)) {
+                RCLCPP_INFO(node_->get_logger(), "[%s] in reach: the base stays", group_name.c_str());
+                return true;
+            }
+            RCLCPP_INFO(node_->get_logger(), "[%s] no way with the base standing: planning to drive it",
+                        group_name.c_str());
+        }
         std::map<std::string, double> goal;
         if (!monopiGoal(group, group_name, links, poses, goal)) return false;
         if (movesBase(group_name) ? !setWholeBodyTarget(group, goal) : !group->setJointValueTarget(goal))
@@ -2404,9 +2443,8 @@ public:
         auto result = std::make_shared<GoToHome::Result>();
         const auto goal = goal_handle->get_goal();
         // Named states have no base pose, so a whole-body group goes there with its arms and lift, and the
-        // base stays: whole_body_left_arm plans as left_arm_lift.
-        auto group = getGroup(movesBase(goal->group_name)
-            ? goal->group_name.substr(std::string("whole_body_").size()) + "_lift" : goal->group_name);
+        // base stays.
+        auto group = getGroup(movesBase(goal->group_name) ? withoutBase(goal->group_name) : goal->group_name);
 
         if (!group) {
             goal_handle->abort(result); return;

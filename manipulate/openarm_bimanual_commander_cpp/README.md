@@ -73,18 +73,19 @@ pose goals always use the goal IK; without `use_monopi`, the default pipeline pl
 
 ## Whole-body goals
 
-The `whole_body*` groups drive the base, move the lift and move the arm in one motion. They need `move_group` and the
-commander started with the same `map_frame`, and TF from that frame to `base_footprint` (Nav2's localization).
+The `whole_body*` groups drive the base, move the lift and move the arm in one motion. For a pose that the arm and the
+lift can reach alone, the base stays where it is. The groups need `move_group` and the commander started with the same
+`map_frame`, and TF from that frame to `base_footprint` (Nav2's localization).
 
 | Interface | What it does with a `whole_body*` group |
 |---|---|
-| `go_to_pose`, `go_to_pose_quat`, `go_to_pose_relative` | One hand (`whole_body_left_arm`, `whole_body_right_arm`). The goal IK picks where the base stands. No Cartesian paths |
+| `go_to_pose`, `go_to_pose_quat`, `go_to_pose_relative` | One hand (`whole_body_left_arm`, `whole_body_right_arm`). If the base has to drive, the goal IK picks where it stands. No Cartesian paths |
 | `go_to_bimanual_pose` | Both hands (`whole_body_both_arms`) |
 | `go_to_home` | Moves the arm and lift; the base stays |
 | `set_joint_position` | The first three values are the base's x, y (m) and heading (rad) in `map_frame` |
 
-- **The base ends within 3 cm and 0.05 rad** of its goal, so the hand can be several centimetres off. To finish
-  precisely, send the same pose to the arm + lift group (`left_arm_lift`, ...) with `frame_id` set to the map frame.
+- **After a drive, the base ends within 3 cm and 0.05 rad** of its goal, so the hand can be several centimetres off.
+  To finish precisely, send the same pose to the arm + lift group (`left_arm_lift`, ...) with `frame_id` set to the map frame.
 - **The base does not pass Nav2's collision monitor.** Before and during the motion, the commander checks the rest of
   the path against `move_group`'s planning scene every 0.2 s, and stops when something is in the way. It only sees what
   the planning scene has: people that no sensor of `move_group` sees do not stop the robot. The parameter

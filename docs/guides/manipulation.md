@@ -234,6 +234,7 @@ expose them.
 | Parameter | Default | Meaning |
 | --- | --- | --- |
 | `planner_id` | `RRTConnect` | OMPL planner for the arm groups |
+| `whole_body_planner_id` | `RRTConnectWholeBody` | OMPL planner for the `whole_body*` groups: RRTConnect with longer steps, for fewer detours |
 | `arm_planning_time` | `5.0` | Planning time per request, in seconds |
 | `max_velocity_scaling_factor` | `0.5` from `config/joint_limits.yaml` | Velocity scaling for the arm groups, in (0, 1]. Applies to the next plan |
 | `max_acceleration_scaling_factor` | `0.3` from `config/joint_limits.yaml` | Acceleration scaling for the arm groups, in (0, 1]. Applies to the next plan |
@@ -741,10 +742,11 @@ pixi run ros2 launch openarm_bimanual_commander_cpp commander.launch.py map_fram
 ```
 
 It then also takes `whole_body_left_arm`, `whole_body_right_arm` and
-`whole_body_both_arms`. For a pose goal, the goal IK `monopi_ik_server` picks
+`whole_body_both_arms`. A pose that the arms and the lift can reach alone leaves
+the base where it is. For any other pose, the goal IK `monopi_ik_server` picks
 where the base stands, and `move_group` plans and runs one motion of base, lift
-and arms. The base ends within 3 cm and 0.05 rad of its goal; send the pose again
-to the arm + lift group for the last centimetres.
+and arms. The base then ends within 3 cm and 0.05 rad of its goal; send the pose
+again to the arm + lift group for the last centimetres.
 
 !!! warning "The base bypasses Nav2's collision monitor"
     The commander checks the rest of the path against MoveIt's planning scene

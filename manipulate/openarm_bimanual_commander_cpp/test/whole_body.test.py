@@ -33,6 +33,9 @@ BASE = ('virtual_joint/x', 'virtual_joint/y', 'virtual_joint/theta')
 # Out of reach from the map origin, where every test starts: the base has to drive.
 FAR = (1.75, 0.15, 1.05)
 FAR_RIGHT = (1.75, -0.15, 1.05)
+# In reach from there: the base has to stay.
+NEAR = (0.5, 0.2, 1.05)
+NEAR_RIGHT = (0.5, -0.2, 1.05)
 # The base controller ends within 3 cm and 0.05 rad of its goal, which is up to 5 cm more at the hand.
 HAND_TOLERANCE = 0.09
 WALL_X = 1.6
@@ -134,6 +137,22 @@ class TestWholeBody(unittest.TestCase):
         self.assertTrue(result.success, result.status)
         self.assert_near(self.client.hand('left'), FAR)
         self.assert_near(self.client.hand('right'), FAR_RIGHT)
+
+    def test_a_pose_in_reach_leaves_the_base_where_it_is(self):
+        x, y, z = NEAR
+        result = self.client.run(self.client.go_to_pose, far_goal(x=x, y=y, z=z))
+        self.assertTrue(result.success, result.status)
+        self.assertLess(math.dist(self.client.hand('left'), NEAR), 0.01)
+        self.assertLess(max(map(abs, self.base())), 0.005)
+
+    def test_two_poses_in_reach_leave_the_base_where_it_is(self):
+        result = self.client.run(self.client.go_to_bimanual_pose, GoToBimanualPose.Goal(
+            group_name='whole_body_both_arms', left_pose=forward(NEAR),
+            right_pose=forward(NEAR_RIGHT)))
+        self.assertTrue(result.success, result.status)
+        self.assertLess(math.dist(self.client.hand('left'), NEAR), 0.01)
+        self.assertLess(math.dist(self.client.hand('right'), NEAR_RIGHT), 0.01)
+        self.assertLess(max(map(abs, self.base())), 0.005)
 
     def test_a_named_state_leaves_the_base_where_it_is(self):
         before = self.client.joints('whole_body_right_arm')
