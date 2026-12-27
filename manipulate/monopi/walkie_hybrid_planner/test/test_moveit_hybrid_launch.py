@@ -79,18 +79,6 @@ def test_the_cloud_topic_argument_is_the_filters_input(started):
     assert _parameters(nodes, package="moveit_ros_move_group")["head_cloud"]["point_cloud_topic"] == FILTERED
 
 
-def test_the_octomap_is_cleared_when_the_localization_moves_the_map(started):
-    guard = _parameters(started(hardware_type="mujoco"), executable="octomap_shift_guard.py")
-    assert guard["map_frame"] == "map"
-    assert guard["use_sim_time"] is True
-
-
-@pytest.mark.parametrize("map_frame", ["odom", "none"])
-def test_without_a_localization_nothing_watches_it(started, map_frame):
-    nodes = started(hardware_type="mujoco", map_frame=map_frame)
-    assert not [n for n in nodes if n.get("executable") == "octomap_shift_guard.py"]
-
-
 def test_without_a_map_frame_the_octomap_keeps_the_camera_cloud(started):
     nodes = started(hardware_type="mujoco", map_frame="none")
     assert not _filters(nodes)

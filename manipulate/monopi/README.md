@@ -34,8 +34,9 @@ the optimizer started. `use_monopi:=true` starts `monopi_ik_server` and makes th
 | `go_to_pose*` on `both_arms`, `both_arms_lift`; Cartesian paths | Unchanged (pose target, default pipeline; `computeCartesianPath`) |
 | Anything the goal IK or `MonoPi` cannot do | Unchanged: the pose target with the default pipeline (OMPL, the kinematics plugin's IK). Two-hand and whole-body pose goals have no such fallback and fail |
 
-To move the base too, start both launch files with `map_frame:=map` (the default of `moveit_hybrid.launch.py` in
-MuJoCo, not on the real robot), with Nav2's localization running. The base does not pass Nav2's collision monitor;
+To move the base too, start both launch files with `map_frame:=odom`. Goals may still name poses in `map`. The default
+of `moveit_hybrid.launch.py` in MuJoCo is `map`, where a localization correction leaves the octomap beside the real
+obstacles; on the real robot it is no map frame at all. The base does not pass Nav2's collision monitor;
 the commander stops the motion when `move_group`'s planning scene blocks the rest of the path. See
 [Whole-body goals](../openarm_bimanual_commander_cpp/README.md#whole-body-goals).
 

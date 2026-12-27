@@ -53,7 +53,7 @@ ros2 launch openarm_bimanual_commander_cpp commander.launch.py
 # Plan with MonoPi (GPU optimizer + goal IK, OMPL fallback); MoveIt from walkie_hybrid_planner's moveit_hybrid.launch.py
 ros2 launch openarm_bimanual_commander_cpp commander.launch.py use_monopi:=true
 # Move the base too (whole_body* groups); add use_sim_time:=true for a simulated robot
-ros2 launch openarm_bimanual_commander_cpp commander.launch.py map_frame:=map use_monopi:=true
+ros2 launch openarm_bimanual_commander_cpp commander.launch.py map_frame:=odom use_monopi:=true
 ```
 
 | Argument | Default | Meaning |
@@ -77,7 +77,8 @@ The `whole_body*` groups drive the base, move the lift and move the arm in one m
 lift can reach alone, the base stays where it is, unless the hand could then not go on for another 15 cm in the
 direction it points. That leaves room for a grasp's straight approach (parameter `reach_margin`, in metres; `0` drives
 only for poses out of reach). The groups need `move_group` and the commander started with the same
-`map_frame`, and TF from that frame to `base_footprint` (Nav2's localization).
+`map_frame`, and TF from that frame to `base_footprint`. Prefer `odom`: in `map`, a localization correction leaves the
+octomap beside the real obstacles. Goals may still name poses in `map`.
 
 | Interface | What it does with a `whole_body*` group |
 |---|---|
@@ -87,7 +88,7 @@ only for poses out of reach). The groups need `move_group` and the commander sta
 | `set_joint_position` | The first three values are the base's x, y (m) and heading (rad) in `map_frame` |
 
 - **After a drive, the base ends within 3 cm and 0.05 rad** of its goal, so the hand can be several centimetres off.
-  To finish precisely, send the same pose to the arm + lift group (`left_arm_lift`, ...) with `frame_id` set to the map frame.
+  To finish precisely, send the same pose to the arm + lift group (`left_arm_lift`, ...) with `frame_id` set to `map_frame`.
 - **The base does not pass Nav2's collision monitor.** Before and during the motion, the commander checks the rest of
   the path against `move_group`'s planning scene every 0.2 s, and stops when something is in the way. It only sees what
   the planning scene has: people that no sensor of `move_group` sees do not stop the robot. The parameter

@@ -17,8 +17,8 @@ controllers, no collision checks (MoveIt and optimizer). Nothing then keeps the 
 
 With a map frame the base is part of the whole_body* plans, and MoveIt checks it against the octomap. The head camera
 sees the floor, so the wheels would collide with it wherever they stand. scripts/ground_filter.py therefore takes the
-floor (below ground_filter_z) and the robot (within self_margin) out of the camera cloud first. And
-scripts/octomap_shift_guard.py clears the octomap when the localization has moved the map under it.
+floor (below ground_filter_z) and the robot (within self_margin) out of the camera cloud first. Prefer map_frame:=odom:
+a localization correction moves the map frame under the voxels, and nothing corrects odom.
 """
 import copy
 import importlib.util
@@ -186,11 +186,6 @@ def generate_launch_description():
         return make_node(package="walkie_hybrid_planner", executable="ground_filter.py", output="screen",
                          parameters=[params], respawn=True, respawn_delay=1.0)
 
-    def shift_guard(move_group_params):
-        params = {"use_sim_time": move_group_params["use_sim_time"], "map_frame": move_group_params["octomap_frame"]}
-        return make_node(package="walkie_hybrid_planner", executable="octomap_shift_guard.py", output="screen",
-                         parameters=[params], respawn=True, respawn_delay=1.0)
-
     def node(*args, **kwargs):
         # move_group (and RViz, which gets the same dict) see the extra pipeline
         if kwargs.get("package") == "moveit_ros_move_group":
@@ -203,8 +198,6 @@ def generate_launch_description():
                     p["default_planning_pipeline"] = arg("default_pipeline")
                     if use_filtered_cloud(p):
                         octomap_nodes.append(ground_filter(p))
-                        if p["octomap_frame"] != "odom":        # nothing corrects odom
-                            octomap_nodes.append(shift_guard(p))
                     if arg("move_group_params"):
                         with open(arg("move_group_params")) as f:
                             merge_params(p, yaml.safe_load(f) or {})

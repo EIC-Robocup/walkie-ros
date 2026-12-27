@@ -120,11 +120,11 @@ on. The filter drops camera points below `ground_filter_z` (`0.10` m above the m
 obstacles lower than `ground_filter_z`. The input (`point_cloud_topic`) must be an organized cloud, such as the ZED's
 `cloud_registered`; a voxel-filtered cloud does not work.
 
-With a map frame other than `odom` it starts `scripts/octomap_shift_guard.py` too. Voxels stay where they were written
-in the map, so a localization correction leaves them behind as obstacles that are not there. The node adds up the
-corrections of `map` -> `odom` since the last clear, and calls `/clear_octomap` when they move things at arm's length
-by more than `max_shift` (`0.05` m). MoveIt then forgets the obstacles that the camera does not see at that moment.
-Wheel slip that the localization does not correct is not noticed.
+Use `map_frame:=odom` for whole-body plans among obstacles. Voxels stay where they were written in the map frame, so in
+`map` each localization correction leaves the octomap beside the real obstacles. In `odom` the last few metres of a
+drive agree to a few centimetres. Older voxels are off by more, and the camera erases them when it looks through them.
+Do not call `/clear_octomap` in front of furniture: the camera does not see the edge of a table that the robot stands
+at, and MoveIt would plan the arm through it.
 
 To run the
 optimizer separately (for example to restart it): `ros2 launch walkie_hybrid_planner hybrid_optimizer.launch.py`
@@ -140,7 +140,7 @@ behaves exactly as before.
 |---|---|
 | `MoveGroup` action / `MotionPlanRequest` | `req.pipeline_id = "MonoPi"` |
 | C++ `MoveGroupInterface` | `group.setPlanningPipelineId("MonoPi");` |
-| The commander (`openarm_bimanual_commander_cpp`) | `commander.launch.py use_monopi:=true`, plus `map_frame:=map` for the whole-body groups (see [MonoPi](../README.md)) |
+| The commander (`openarm_bimanual_commander_cpp`) | `commander.launch.py use_monopi:=true`, plus `map_frame:=odom` for the whole-body groups (see [MonoPi](../README.md)) |
 | RViz MotionPlanning panel | Planning library: `MonoPi` |
 
 What the pipeline does with a request:
@@ -168,9 +168,8 @@ the configuration it calls "Hybrid + commander fallback". The commander in this 
 
 1. **GPU.** The robot computer needs an NVIDIA GPU and this package's venv. Without a running optimizer, the
    pipeline is plain OMPL (every request falls back), so it is safe to leave `MonoPi` selected.
-2. **Frame.** Whole-body plans (`whole_body` group) need MoveIt's map frame (`map_frame:=map`, with Nav2
-   localization running), as with OMPL. In the robot frame (the real robot's default) the base is fixed and the
-   pipeline plans the lift and arms only.
+2. **Frame.** Whole-body plans (`whole_body` group) need a map frame (`map_frame:=odom`), as with OMPL. In the robot
+   frame (the real robot's default) the base is fixed and the pipeline plans the lift and arms only.
 3. **Launch.** `pixi run ros2 launch walkie_hybrid_planner moveit_hybrid.launch.py hardware_type:=real_robot`
    (plus the arguments you pass to `moveit_only.launch.py` today), then select the pipeline in the caller. The
    steps with the commander: [MonoPi: on the real robot](../README.md#on-the-real-robot).

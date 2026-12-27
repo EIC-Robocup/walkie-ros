@@ -82,7 +82,7 @@ pixi run ros2 launch openarm_bimanual_commander_cpp commander.launch.py
 
 !!! note
     In a simulation, add `use_sim_time:=true`. To move the base with the arms, add
-    `map_frame:=map`, see [Whole-body planning](#whole-body-planning).
+    `map_frame:=odom`, see [Whole-body planning](#whole-body-planning).
 
 ### On the real robot
 
@@ -473,10 +473,11 @@ backends that publish a 3D sensor. In MuJoCo it reads only the head camera
     `ground_filter_z`, default 0.10 m) and the robot from the cloud, and the
     octomap reads the result from `/move_group/head_cloud_filtered`. Without
     it, whole-body goals fail because the wheels touch the floor voxels.
-    Its `octomap_shift_guard.py` calls `/clear_octomap` when the localization
-    has corrected `map` -> `odom` by more than 5 cm (at arm's length) since the
-    last clear. Old voxels would otherwise stay as obstacles that are not
-    there. Obstacles the camera does not see at that moment are forgotten.
+    Start it with `map_frame:=odom`: in `map`, a localization correction moves
+    the frame under the voxels and leaves them beside the real obstacles.
+    Do not call `/clear_octomap` in front of furniture. The head camera does
+    not see the edge of a table that the robot stands at, and MoveIt would
+    plan the arm through it.
 
     The octomap reaches the hybrid planners in `/monitored_planning_scene`.
     At 2 cm it grows to several MB as more of the room is seen (about 13 MB/s
@@ -740,10 +741,12 @@ trajectory by itself.
 
 ### From the commander
 
-Start the commander with the `map_frame` that MoveIt runs with:
+Start MoveIt with `map_frame:=odom`, and the commander with the same value.
+In `odom` the octomap stays on the real obstacles when the localization
+corrects the robot's place in the map. Goals may still name poses in `map`.
 
 ```bash
-pixi run ros2 launch openarm_bimanual_commander_cpp commander.launch.py map_frame:=map use_sim_time:=true
+pixi run ros2 launch openarm_bimanual_commander_cpp commander.launch.py map_frame:=odom use_sim_time:=true
 ```
 
 It then also takes `whole_body_left_arm`, `whole_body_right_arm` and
