@@ -188,7 +188,7 @@ and [Chula Pat14 Room Simulation](../guides/simulation-chula-pat14.md).
 
 | Path | Package | Build type | Purpose |
 | --- | --- | --- | --- |
-| `simulation/monopi_demo/` | `walkie_monopi_demo` | ament_cmake | Interactive MuJoCo demo of the MoveIt pipeline `MonoPi`: launch file, RViz hand and base markers, base controller, camera cloud filter, and its own world `table_box` |
+| `simulation/monopi_demo/` | `walkie_monopi_demo` | ament_cmake | Interactive MuJoCo demo of the MoveIt pipeline `MonoPi`: launch file, RViz hand and base markers, camera cloud filter, and its own world `table_box` |
 
 See [Manipulation: With the MonoPi pipeline](../guides/manipulation.md#with-the-walkie_hybrid-pipeline).
 

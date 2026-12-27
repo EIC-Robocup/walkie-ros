@@ -552,6 +552,12 @@ Named states, for `go_to_home` and for the MoveIt RViz panel:
     obstacles between checked points. A smaller value is safer and costs more
     planning time.
 
+    `response_adapters` starts with `UnwrapBaseHeading`, from this package.
+    OMPL and MonoPi give the base heading between -180° and 180°. The time
+    parameterization after it reads those numbers literally, so a turn across
+    ±180° would become a full turn the other way. The adapter makes the
+    heading continuous first.
+
 ??? info "Controllers and their actions"
     | Controller | Action | Joints |
     | --- | --- | --- |
@@ -589,7 +595,9 @@ Named states, for `go_to_home` and for the MoveIt RViz panel:
 
 `test/test_srdf_urdf_contract.py` checks that every link and joint named in
 the SRDF exists in the URDF, for the `mock`, `gazebo`, `real_robot`, and
-`mujoco` descriptions.
+`mujoco` descriptions. `test/test_base_trajectory_controller.py` runs the
+base controller against a simulated base, and needs a Zenoh router.
+`test/test_unwrap_base_heading.cpp` checks the heading adapter.
 
 ```bash
 pixi run test --packages-select openarm_bimanual_moveit_config
@@ -744,13 +752,19 @@ to the arm + lift group for the last centimetres.
    and `virtual_joint/theta`, and `workspace_parameters` set to a small box around
    the base's start and goal. OMPL samples the base only inside that box.
 2. Execute: send the `planned_trajectory` as a `moveit_msgs/action/ExecuteTrajectory`
-   goal to `/whole_body_executor/execute_trajectory`.
+   goal to `/execute_trajectory`. `move_group` then runs it through the arm and
+   lift controllers and `base_trajectory_controller`.
+3. Watch the path: `/execute_trajectory` does not look at the planning scene.
+   Check the waypoints ahead with `/check_state_validity`, one request at a time,
+   and publish `stop` on `/trajectory_execution_event` when one is blocked.
 
-The interactive MonoPi demo (`walkie_monopi_demo`, see
-[With the MonoPi pipeline](#with-the-walkie_hybrid-pipeline)) plans
+The markers of the interactive MonoPi demo (`walkie_monopi_demo`, see
+[With the MonoPi pipeline](#with-the-walkie_hybrid-pipeline)) run
 `whole_body` goals this way.
 
-??? info "How whole_body_executor runs a trajectory"
+??? info "The other way to execute: whole_body_executor"
+    `/whole_body_executor/execute_trajectory` takes the same goal and runs it
+    without `move_group`. `walkie_hybrid_planner`'s `chula_demo.py` uses it.
     One trajectory clock drives both parts:
 
     - Base: the trajectory's base pose is tracked on TF `map -> base_footprint`

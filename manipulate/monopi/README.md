@@ -136,8 +136,10 @@ For programs that call the commander's actions. Not tested on the robot yet.
    instead (with the same `right_joint2_fixed` value as in terminal 3).
 2. In a fifth terminal: `pixi run ros2 launch openarm_bimanual_commander_cpp commander.launch.py use_monopi:=true`.
 
-**The commander runs at full speed.** Start with small moves of one arm. Until the optimizer is ready, OMPL plans
-everything. Without `map_frame`, MoveIt plans in the robot frame: the base stays, and MonoPi moves the lift and arms.
+**The commander is faster than the markers**: half of the joint speed limits, instead of the markers' `speed` of a tenth.
+Lower its `max_velocity_scaling_factor` and `max_acceleration_scaling_factor` first
+([Change commander parameters](../../docs/guides/manipulation.md#change-commander-parameters)), and start with small
+moves of one arm. Until the optimizer is ready, OMPL plans everything. Without `map_frame`, MoveIt plans in the robot frame: the base stays, and MonoPi moves the lift and arms.
 
 ## Known limits
 

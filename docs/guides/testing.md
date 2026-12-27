@@ -37,17 +37,18 @@ option works after it.
     2026-10-19: the launch test of `topic_based_ros2_control`, and the launch
     test `test_collision_checker` of `nav2_costmap_2d`. Without a router, each
     one waits until CTest stops it at its timeout (120 s and 60 s). Other
-    `nav2_costmap_2d` integration tests, the tests in `nav2_system_tests` and
-    the launch tests of `openarm_bimanual_commander_cpp` also start several
-    nodes from a launch file. Start the router in another terminal before
+    `nav2_costmap_2d` integration tests, the tests in `nav2_system_tests`,
+    the launch tests of `openarm_bimanual_commander_cpp` and
+    `test_base_trajectory_controller` of `openarm_bimanual_moveit_config` also
+    run several processes. Start the router in another terminal before
     `pixi run test`:
 
     ```bash
     pixi run ros2 run rmw_zenoh_cpp rmw_zenohd
     ```
 
-    The `walkie_description`, `openarm_bimanual_moveit_config` and
-    `robot_bringup` tests start no nodes and need no router.
+    The `walkie_description` and `robot_bringup` tests start no nodes and need
+    no router.
 
 !!! note "CI runs the tests of four packages"
     On every pull request and every push to `main`, CI builds the workspace
@@ -76,6 +77,7 @@ shell.
 | --- | --- |
 | `description/test/test_description.py` | yes |
 | `manipulate/openarm_bimanual_moveit_config/test/test_srdf_urdf_contract.py` | yes (`walkie_description`) |
+| `manipulate/openarm_bimanual_moveit_config/test/test_base_trajectory_controller.py` | no (runs the script from the source tree) |
 | `description/test/test_mjcf.py` | no |
 | `description/test/test_pep257.py` | only to register it with colcon |
 | `bringup/test/test_mujoco_world.py`, `test_mujoco_launch_worlds.py` | yes (`robot_bringup`) |
@@ -266,8 +268,9 @@ The four suites below are in `walkie_description` and
 ??? info "Tests in the other packages"
     | Package | Tests | Registered by |
     | --- | --- | --- |
-    | `openarm_bimanual_moveit_config` | `test_srdf_urdf_contract` | `ament_add_pytest_test(... TIMEOUT 120)` in its `CMakeLists.txt` |
+    | `openarm_bimanual_moveit_config` | `test_srdf_urdf_contract`; `test_base_trajectory_controller`, which runs the base controller against a simulated base in a ROS domain of its own; the gtest `test_unwrap_base_heading` | `ament_add_pytest_test(... TIMEOUT 120)` and `ament_add_gtest` in its `CMakeLists.txt` |
     | `openarm_bimanual_commander_cpp` | The gtests `test_collision_matrix_edit` and `test_path_watch`, and three launch tests (`TIMEOUT 300`) that run `move_group` and the commander against a fake robot: `collision_toggles`, `gripper_octomap_allowance`, `whole_body` (about 75 s together) | `ament_add_gtest` and `add_ros_test` in its `CMakeLists.txt` |
+    | `walkie_hybrid_planner` | The gtest `test_heading_across_pi`, which plans through the MoveIt plugin with a stand-in for the optimizer's service. The optimizer's own tests need the PyTorch venv and are not registered with colcon. | `ament_add_gtest` in its `CMakeLists.txt` |
     | `robot_bringup` | `test_mujoco_world`, `test_mujoco_launch_worlds`, and `test_mujoco_world_assets` (`TIMEOUT 180`): the MuJoCo world loader, the world arguments of the launch files, and every installed named world. See [MuJoCo Simulation: Tests](simulation-mujoco.md#tests). Also lint tests. | `ament_add_pytest_test` in its `CMakeLists.txt`, and `ament_lint_auto_find_test_dependencies()` |
     | `robot_simulation`, `robot_navigation`, `lakibeam1`, `dual_laser_merger`, `dynamixel_hardware_interface`, `dynamixel_interfaces`, `dynamixel_sdk_examples`, `spatio_temporal_voxel_layer` | Lint tests (some linters turned off per package) | `ament_lint_auto_find_test_dependencies()` |
     | `topic_based_ros2_control` | Lint tests, the gtest `topic_based_system_test`, and the launch test `test/ros2_control.test.py` (`TIMEOUT 120`) | Its `CMakeLists.txt` (submodule) |
