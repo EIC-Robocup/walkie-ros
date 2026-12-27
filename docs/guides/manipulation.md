@@ -81,7 +81,8 @@ pixi run ros2 launch openarm_bimanual_commander_cpp commander.launch.py
 ```
 
 !!! note
-    In Gazebo the commander does not use simulation time. See [Known issues](#known-issues).
+    In a simulation, add `use_sim_time:=true`. To move the base with the arms, add
+    `map_frame:=map`, see [Whole-body planning](#whole-body-planning).
 
 ### On the real robot
 
@@ -163,7 +164,8 @@ failed to load`, the environment is older than `pixi.lock`: run
 ## Send goals with the commander
 
 The commander node (`bimanual_commander`) wraps a `MoveGroupInterface` for each
-of the eight [planning groups](#planning-groups-and-named-states). Send it
+of the eight [planning groups](#planning-groups-and-named-states) of the arms,
+lift and grippers, and with a `map_frame` for three whole-body groups. Send it
 goals with `ros2 action send_goal` or from task code:
 
 ```bash
@@ -180,6 +182,7 @@ code disagree, the code is correct (see [Known issues](#known-issues)).
 | Action | `/go_to_pose` | `GoToPose` | Move an end effector to an absolute pose (Euler angles) |
 | Action | `/go_to_pose_quat` | `GoToPoseQuaternion` | Same, with a quaternion |
 | Action | `/go_to_pose_relative` | `GoToPoseRelative` | Move relative to the current pose |
+| Action | `/go_to_bimanual_pose` | `GoToBimanualPose` | Move both hands, each to its own pose. Needs `use_monopi:=true` or a `map_frame` |
 | Action | `/go_to_home` | `GoToHome` | Move a group to an SRDF named state (`pose_name`, empty means `home`) |
 | Action | `/set_joint_position` | `SetJointPosition` | Move a group to joint angles |
 | Action | `/control_gripper` | `ControlGripper` | Move a gripper to a position in meters |
@@ -213,6 +216,7 @@ Pose goals use `base_footprint` as the default frame. Cartesian paths use a
     | Action | `GoToPose` | Goal `group_name`, position, roll/pitch/yaw, `cartesian_path`, `frame_id` |
     | Action | `GoToPoseQuaternion` | Goal `group_name`, position, quaternion, `cartesian_path`, `frame_id`; feedback `current_status` |
     | Action | `GoToPoseRelative` | Goal like `GoToPose`, plus `ee_frame` |
+    | Action | `GoToBimanualPose` | Goal `group_name`, `left_pose`, `right_pose` (`geometry_msgs/PoseStamped`) |
     | Action | `GoToHome` | Goal `group_name`, `pose_name`; result `success`; feedback `time_elapsed` |
     | Action | `SetJointPosition` | Goal `group_name`, `joint_positions` |
     | Action | `ControlGripper` | Goal `group_name`, `position`; result `success`, `status`, `grasped`, `gripper_gap` |
@@ -238,6 +242,7 @@ expose them.
 | `gripper_speed` | `0.1` from the launch file (`1.0` in code) | Gripper ramp speed; `<= 0` disables the ramp |
 | `grasp_scene_action` | `none` | `grasp`, `place`, or `none`, see [Grippers](#grippers) |
 | `use_monopi` | `false` (launch argument of the same name) | Plan with the [MonoPi pipeline](#with-the-walkie_hybrid-pipeline) and its goal IK, falling back to the old planning |
+| `stop_when_blocked` | `true` | Stop a whole-body motion when MoveIt's planning scene blocks the rest of its path |
 
 !!! warning "The arms no longer run at full speed"
     The commander used to run every arm group at full speed (`1.0`) and ignore
@@ -708,9 +713,31 @@ Send a `moveit_msgs/action/HybridPlanner` goal to `/run_hybrid_planning`:
 With a `map_frame` (the default for `hardware_type:=mujoco`), the SRDF group
 `whole_body` plans the base, the lift and both arms as one motion. Its base is
 the planar `virtual_joint` (`x`, `y`, `theta` in `map`; velocity limits in
-`config/joint_limits.yaml`). `move_group` plans it but cannot execute it,
-because no controller owns the virtual joint. `moveit_only.launch.py`
-therefore starts `whole_body_executor`, which runs the planned trajectory.
+`config/joint_limits.yaml`). `moveit_only.launch.py` starts two nodes that can
+drive it: `base_trajectory_controller`, through which `move_group` executes the
+base part of a plan, and `whole_body_executor`, which runs a whole planned
+trajectory by itself.
+
+### From the commander
+
+Start the commander with the `map_frame` that MoveIt runs with:
+
+```bash
+pixi run ros2 launch openarm_bimanual_commander_cpp commander.launch.py map_frame:=map use_sim_time:=true
+```
+
+It then also takes `whole_body_left_arm`, `whole_body_right_arm` and
+`whole_body_both_arms`. For a pose goal, the goal IK `monopi_ik_server` picks
+where the base stands, and `move_group` plans and runs one motion of base, lift
+and arms. The base ends within 3 cm and 0.05 rad of its goal; send the pose again
+to the arm + lift group for the last centimetres.
+
+!!! warning "The base bypasses Nav2's collision monitor"
+    The commander checks the rest of the path against MoveIt's planning scene
+    every 0.2 s and stops the motion when it is blocked. It does not see people
+    or objects that are not in that scene.
+
+### From your own node
 
 1. Plan only: a `MoveGroup` goal on `/move_action` with `group_name: whole_body`,
    `plan_only: true`, joint goals including `virtual_joint/x`, `virtual_joint/y`
@@ -829,7 +856,6 @@ default pipeline. The real-robot steps are in
 | A whole-body goal ends with the base on target in TF, then AMCL corrects `map -> odom` | The base and hands end a few centimetres (up to about 10 cm) from the planned map pose after AMCL's next update | Execute again from the corrected pose |
 | The description has no `isaac` ros2_control block | With `hardware_type:=isaac` the URDF has no hardware, so no controller starts | None in this repository |
 | `moveit_demo_with_commander.launch.py` passes xacro arguments the description does not declare, and has no `right_joint2_fixed` | With `hardware_type:=real_robot` both arms stay mock, and `right_joint2_fixed` cannot be set | Use `moveit_demo.launch.py` plus `commander.launch.py` |
-| `commander.launch.py` does not set `use_sim_time` | In Gazebo, `move_group` and the controllers use simulation time but the commander does not, so it can fail to get the current robot state | Add `{"use_sim_time": True}` to the commander's `parameters` in `commander.launch.py` |
 | `commander.launch.py` builds the robot description from the package's `.setup_assistant` defaults | The commander's description ignores `hardware_type` and `right_joint2_fixed` | None in this repository |
 | `action/GoToPoseRelativeQuaternion.action` is not listed in `CMakeLists.txt` | No code is generated for it | Use `GoToPoseRelative` |
 

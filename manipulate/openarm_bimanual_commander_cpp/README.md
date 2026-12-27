@@ -36,6 +36,8 @@ Client (Python / C++ / CLI)
 | `right_arm_lift` | 8 (right arm + lift_joint) | Right arm + lift column |
 | `both_arms` | 14 (both arms) | Bimanual planning |
 | `both_arms_lift` | 15 (both arms + lift_joint) | Bimanual + lift |
+| `whole_body_left_arm`, `whole_body_right_arm` | 11 (base x, y, heading + arm + lift_joint) | Only with `map_frame`, see [Whole-body goals](#whole-body-goals) |
+| `whole_body_both_arms` | 18 (base x, y, heading + both arms + lift_joint) | Only with `map_frame` |
 | `left_gripper` | 1 | Gripper open/close (use `control_gripper`) |
 | `right_gripper` | 1 | Gripper open/close (use `control_gripper`) |
 
@@ -50,12 +52,44 @@ All arm groups run with `planningTime=5.0s` (`arm_planning_time`), `numPlanningA
 ros2 launch openarm_bimanual_commander_cpp commander.launch.py
 # Plan with MonoPi (GPU optimizer + goal IK, OMPL fallback); MoveIt from walkie_hybrid_planner's moveit_hybrid.launch.py
 ros2 launch openarm_bimanual_commander_cpp commander.launch.py use_monopi:=true
+# Move the base too (whole_body* groups); add use_sim_time:=true for a simulated robot
+ros2 launch openarm_bimanual_commander_cpp commander.launch.py map_frame:=map use_monopi:=true
 ```
+
+| Argument | Default | Meaning |
+|---|---|---|
+| `map_frame` | `none` | Fixed frame of the base pose; adds the `whole_body*` groups and starts the goal IK. Must be the `map_frame` that `move_group` runs with |
+| `use_monopi` | `false` | Plan with the MonoPi pipeline and start its goal IK |
+| `use_sim_time` | `false` | Use `/clock` |
+| `gripper_speed`, `gripper_init_pos` | `0.1`, `0.0` | Gripper ramp |
 
 With `use_monopi:=true` (parameter `use_monopi`, read per command), joint and named goals plan with the MoveIt
 pipeline `MonoPi`, and pose goals of `left_arm`, `right_arm`, `left_arm_lift` and `right_arm_lift` first get a
-goal configuration from `/monopi_ik/solve`. Whatever that cannot do is planned as without it. See
+goal configuration from `/monopi_ik/solve`. Whatever that cannot do is planned as without it. Whole-body and two-hand
+pose goals always use the goal IK; without `use_monopi`, the default pipeline plans to its result. See
 [MonoPi](../monopi/README.md#with-the-commander).
+
+---
+
+## Whole-body goals
+
+The `whole_body*` groups drive the base, move the lift and move the arm in one motion. They need `move_group` and the
+commander started with the same `map_frame`, and TF from that frame to `base_footprint` (Nav2's localization).
+
+| Interface | What it does with a `whole_body*` group |
+|---|---|
+| `go_to_pose`, `go_to_pose_quat`, `go_to_pose_relative` | One hand (`whole_body_left_arm`, `whole_body_right_arm`). The goal IK picks where the base stands. No Cartesian paths |
+| `go_to_bimanual_pose` | Both hands (`whole_body_both_arms`) |
+| `go_to_home` | Moves the arm and lift; the base stays |
+| `set_joint_position` | The first three values are the base's x, y (m) and heading (rad) in `map_frame` |
+
+- **The base ends within 3 cm and 0.05 rad** of its goal, so the hand can be several centimetres off. To finish
+  precisely, send the same pose to the arm + lift group (`left_arm_lift`, ...) with `frame_id` set to the map frame.
+- **The base does not pass Nav2's collision monitor.** Before and during the motion, the commander checks the rest of
+  the path against `move_group`'s planning scene every 0.2 s, and stops when something is in the way. It only sees what
+  the planning scene has: people that no sensor of `move_group` sees do not stop the robot. The parameter
+  `stop_when_blocked` (default `true`) turns this off.
+- **The real lift does not stop with the rest**: it keeps going to its target.
 
 ---
 
@@ -129,13 +163,35 @@ ros2 action send_goal /go_to_pose_relative my_robot_interfaces/action/GoToPoseRe
 
 ---
 
+### `go_to_bimanual_pose` — A pose for each hand
+
+```
+string group_name                      # both_arms, both_arms_lift or whole_body_both_arms
+geometry_msgs/PoseStamped left_pose    # empty frame_id: base_footprint
+geometry_msgs/PoseStamped right_pose
+---
+bool success
+string status
+```
+
+Always needs the goal IK, so start the commander with `use_monopi:=true` or a `map_frame`.
+
+```bash
+ros2 action send_goal /go_to_bimanual_pose my_robot_interfaces/action/GoToBimanualPose \
+  "{group_name: both_arms_lift,
+    left_pose:  {pose: {position: {x: 0.45, y: 0.15, z: 0.9}, orientation: {y: 0.7071, w: 0.7071}}},
+    right_pose: {pose: {position: {x: 0.45, y: -0.15, z: 0.9}, orientation: {y: 0.7071, w: 0.7071}}}}"
+```
+
+---
+
 ### `go_to_home` — Named home position
 
 ```
 string group_name   # arm groups only (not gripper)
+string pose_name    # SRDF named state, e.g. home, standby, hands_up; empty: home
 ---
 bool success
-string status
 ```
 
 ```bash

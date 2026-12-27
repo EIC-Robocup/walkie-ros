@@ -125,7 +125,7 @@ behaves exactly as before.
 |---|---|
 | `MoveGroup` action / `MotionPlanRequest` | `req.pipeline_id = "MonoPi"` |
 | C++ `MoveGroupInterface` | `group.setPlanningPipelineId("MonoPi");` |
-| The commander (`openarm_bimanual_commander_cpp`) | `commander.launch.py use_monopi:=true` (see [MonoPi](../README.md)) |
+| The commander (`openarm_bimanual_commander_cpp`) | `commander.launch.py use_monopi:=true`, plus `map_frame:=map` for the whole-body groups (see [MonoPi](../README.md)) |
 | RViz MotionPlanning panel | Planning library: `MonoPi` |
 
 What the pipeline does with a request:

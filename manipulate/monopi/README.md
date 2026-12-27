@@ -29,8 +29,15 @@ the optimizer started. `use_monopi:=true` starts `monopi_ik_server` and makes th
 |---|---|
 | `go_to_home`, `set_joint_position` | Joint goal, pipeline `MonoPi` (its plugin falls back to RRT-Connect by itself) |
 | `go_to_pose`, `go_to_pose_quat`, `go_to_pose_relative` (not Cartesian) on `left_arm`, `right_arm`, `left_arm_lift`, `right_arm_lift` | `/monopi_ik/solve` turns the pose of the group's end-effector link into a collision-free goal configuration, then a joint goal with `MonoPi` |
-| The same on `both_arms`, `both_arms_lift`; Cartesian paths | Unchanged (pose target, default pipeline; `computeCartesianPath`) |
-| Anything the goal IK or `MonoPi` cannot do | Unchanged: the pose target with the default pipeline (OMPL, the kinematics plugin's IK) |
+| `go_to_bimanual_pose` on `both_arms`, `both_arms_lift` | The same, with a pose for each hand |
+| The same actions on `whole_body_left_arm`, `whole_body_right_arm`, `whole_body_both_arms` (only with `map_frame`) | The same; the goal IK also picks where the base stands, and the base drives there with the arms |
+| `go_to_pose*` on `both_arms`, `both_arms_lift`; Cartesian paths | Unchanged (pose target, default pipeline; `computeCartesianPath`) |
+| Anything the goal IK or `MonoPi` cannot do | Unchanged: the pose target with the default pipeline (OMPL, the kinematics plugin's IK). Two-hand and whole-body pose goals have no such fallback and fail |
+
+To move the base too, start both launch files with `map_frame:=map` (the default of `moveit_hybrid.launch.py` in
+MuJoCo, not on the real robot), with Nav2's localization running. The base does not pass Nav2's collision monitor;
+the commander stops the motion when `move_group`'s planning scene blocks the rest of the path. See
+[Whole-body goals](../openarm_bimanual_commander_cpp/README.md#whole-body-goals).
 
 So with `use_monopi` the commander never does less than before; it tries MonoPi first. The parameter is read
 on every command: `ros2 param set /bimanual_commander use_monopi false` switches back without a restart.
@@ -130,7 +137,7 @@ For programs that call the commander's actions. Not tested on the robot yet.
 2. In a fifth terminal: `pixi run ros2 launch openarm_bimanual_commander_cpp commander.launch.py use_monopi:=true`.
 
 **The commander runs at full speed.** Start with small moves of one arm. Until the optimizer is ready, OMPL plans
-everything. MoveIt then plans in the robot frame: the base stays, and MonoPi moves the lift and arms.
+everything. Without `map_frame`, MoveIt plans in the robot frame: the base stays, and MonoPi moves the lift and arms.
 
 ## Known limits
 
@@ -143,4 +150,4 @@ everything. MoveIt then plans in the robot frame: the base stays, and MonoPi mov
   target, whose IK may pick a very different arm posture.
 - **`right_joint2_fixed:=true`:** the goal IK's model still has that joint, so right-arm pose goals skip the goal
   IK (the joints do not match the group's) and use the old pose target. Left-arm goals are not affected.
-- **Two-hand pose goals** (`both_arms*`) are not routed through the goal IK: the commander's pose actions carry one pose.
+- **`go_to_pose*` on `both_arms*`** is not routed through the goal IK: it carries one pose. Use `go_to_bimanual_pose`.
