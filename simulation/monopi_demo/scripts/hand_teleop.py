@@ -632,25 +632,36 @@ class HandTeleop(Node):
             self.running = False
             self.get_logger().warn(f"{who}: not executed, something is in the way now: {why}; plan again")
             return
-        self.run.send_goal_async(ExecuteTrajectory.Goal(trajectory=traj)).add_done_callback(
-            lambda f: self._on_accepted(f, who, lambda r: self._on_result(r, who), traj))
+        finished = threading.Event()       # this motion's own: self.running may already belong to the next one
 
-    def _watch(self, handle, traj, who):
+        def on_result(fut):
+            finished.set()
+            self._on_result(fut, who)
+
+        self.run.send_goal_async(ExecuteTrajectory.Goal(trajectory=traj)).add_done_callback(
+            lambda f: self._on_accepted(f, who, on_result, lambda handle: self._watch(handle, traj, who, finished)))
+
+    def _watch(self, handle, traj, who, finished):
         """Stops a running plan when the rest of its path becomes blocked. move_group's execute_trajectory action
         does not look at the scene."""
-        t0 = time.monotonic()
+        clock = self.get_clock()           # the plan's times are in the robot's time, simulated or real
+        t0 = clock.now()
         reached = 0
-        while self.running and rclpy.ok():
-            reached = self._reached(traj, reached, time.monotonic() - t0)
-            why = self._blocked(traj, reached + 1)
-            if why and self.running:
-                self.get_logger().warn(f"{who}: stopping, the path is blocked: {why}")
+        stopping = False
+        while not finished.is_set() and rclpy.ok():
+            if not stopping:
+                reached = self._reached(traj, reached, (clock.now() - t0).nanoseconds * 1e-9)
+                why = self._blocked(traj, reached + 1)
+                if why and not finished.is_set():
+                    self.get_logger().warn(f"{who}: stopping, the path is blocked: {why}")
+                    handle.cancel_goal_async()
+                    stopping = True
+            if stopping and not finished.is_set():
                 # execute_trajectory handles a cancel request only after the motion, so stop it through move_group's
-                # trajectory execution manager
+                # trajectory execution manager. That one forgets a "stop" that arrives before the motion has started,
+                # so repeat it until the result is here.
                 self.stop_pub.publish(String(data="stop"))
-                handle.cancel_goal_async()
-                return
-            time.sleep(0.2)
+            finished.wait(0.2)
 
     def _unstick(self):
         """If the robot as measured rests on its own base (a hanging hand on the base cover after the sim's lift
@@ -688,7 +699,7 @@ class HandTeleop(Node):
             return
         handle.get_result_async().add_done_callback(done)
         if watch is not None:
-            threading.Thread(target=self._watch, args=(handle, watch, who), daemon=True).start()
+            threading.Thread(target=watch, args=(handle,), daemon=True).start()
 
     @staticmethod
     def _error_name(code):
