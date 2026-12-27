@@ -157,8 +157,8 @@ class IKServer(Node):
 
     def _solve_valid(self, group, state, targets, margin):
         """The first valid goal from which the hands can go on by margin, or else the one with the most reach;
-        without any valid goal, why not."""
-        best = failed = None
+        without any valid goal, why not. A goal that could not be checked is the answer only when no other was."""
+        best, failed, collided = None, None, False
         start = time.monotonic()
         goals = self._goals(group, state, targets, margin)
         while not (best or failed) or time.monotonic() - start < (REACH_SEARCH_TIME if best else SEARCH_TIME):
@@ -178,10 +178,10 @@ class IKServer(Node):
             if contacts:
                 r.success = False
                 r.message = f"goal in collision ({', '.join(contacts[:3])})"
-                failed = failed if failed and failed.message.startswith("goal in collision") else r
+                failed, collided = failed if collided else r, True
                 continue
             if contacts is None:
-                if best:                 # it was checked
+                if best or collided:     # they were checked: keep that answer
                     break
                 r.message += " (not collision-checked: /check_state_validity did not answer)"
             best = r

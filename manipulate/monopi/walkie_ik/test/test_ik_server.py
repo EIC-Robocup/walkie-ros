@@ -106,13 +106,35 @@ def test_the_collision_checks_end_in_time(server, monkeypatch):
     monkeypatch.setattr(ik_server.time, "monotonic", lambda: clock[0])
     collisions = server._collisions
 
-    def slow(*args):                    # each check takes 1 s
-        clock[0] += 1.0
-        return collisions(*args)
+    def slow(*args):                    # each check takes 0.9 s, the third gets only 0.7 s
+        contacts, timeout = collisions(*args), args[-1]
+        clock[0] += min(0.9, timeout)
+        return contacts if timeout >= 0.9 else None
     server._collisions = slow
     r = _solve(server, FAR, 0.15)
     assert not r.success and "table - base_link" in r.message
-    assert server.waits == [1.0, 1.0, 0.5]
+    assert server.waits == pytest.approx([1.0, 1.0, 0.7])
+
+
+def test_an_unanswered_check_does_not_turn_a_collision_into_a_success(server):
+    server.contacts = [["table - base_link"], None]
+    r = _solve(server, FAR, 0.0)
+    assert not r.success and "table - base_link" in r.message
+    assert len(server.checked) == 2
+
+
+def test_an_unanswered_check_keeps_the_goal_that_was_checked(server):
+    server.contacts = [[], None]
+    r = _solve(server, AWKWARD, 0.15)
+    assert r.success and r.positions == server.checked[0]
+    assert "not collision-checked" not in r.message
+
+
+def test_without_a_collision_check_the_first_goal_says_that_it_was_not_checked(server):
+    server.contacts = [None]
+    r = _solve(server, FAR, 0.0)
+    assert r.success and "not collision-checked" in r.message
+    assert len(server.checked) == 1
 
 
 def test_the_first_goal_is_checked_however_long_the_search_took(server, monkeypatch):
