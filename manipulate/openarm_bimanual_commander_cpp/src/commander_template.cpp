@@ -2130,7 +2130,7 @@ public:
             }
         }
 
-        if (!plan_success) {
+        if (!plan_success && !goal_handle->is_canceling()) {
             if (goal->cartesian_path)
                 RCLCPP_WARN(node_->get_logger(), "Cartesian failed. Falling back to PTP.");
             plan_success = planPoseGoal(group, goal->group_name, target_frame, target_pose, plan,
