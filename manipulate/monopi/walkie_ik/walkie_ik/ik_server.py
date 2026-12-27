@@ -41,6 +41,7 @@ from .walkie_model import ARM_JOINTS, WALKIE_JOINTS, WalkieModel
 
 BASE_FRAME = "base_footprint"
 REACH_SEARCH_TIME = 1.0         # s: with a valid goal found, look no longer than this for one with more reach
+SEARCH_TIME = 2.0               # s: try no other goal after this. The commander waits 3 s for the answer
 
 
 def _matrix(q, t):
@@ -156,8 +157,10 @@ class IKServer(Node):
         without any valid goal, why not."""
         best = failed = None
         start = time.monotonic()
-        for r in self._goals(group, state, targets, margin):
-            if best and time.monotonic() - start > REACH_SEARCH_TIME:
+        goals = self._goals(group, state, targets, margin)
+        while not (best or failed) or time.monotonic() - start < (REACH_SEARCH_TIME if best else SEARCH_TIME):
+            r = next(goals, None)
+            if r is None:
                 break
             if not r.success:
                 failed = failed or r
@@ -171,6 +174,8 @@ class IKServer(Node):
                 failed = failed if failed and failed.message.startswith("goal in collision") else r
                 continue
             if contacts is None:
+                if best:                 # it was checked
+                    break
                 r.message += " (not collision-checked: /check_state_validity did not answer)"
             best = r
             if r.reach >= margin or contacts is None:

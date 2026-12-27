@@ -77,5 +77,36 @@ def test_the_search_for_more_reach_ends_in_time(server, monkeypatch):
     assert longest.success and longest.reach < 0.15
     monkeypatch.setattr(ik_server, "REACH_SEARCH_TIME", 0.0)
     server.checked.clear()
+    looked = _count_goals(server, monkeypatch)
     r = _solve(server, AWKWARD, 0.15)
-    assert r.success and len(server.checked) == 1
+    assert r.success and len(looked) == len(server.checked) == 1
+
+
+def test_the_search_for_a_valid_goal_ends_in_time(server, monkeypatch):
+    monkeypatch.setattr(ik_server, "SEARCH_TIME", 0.0)
+    server.contacts = [["table - base_link"]] * 6
+    looked = _count_goals(server, monkeypatch)
+    r = _solve(server, FAR, 0.15)
+    assert not r.success and "table - base_link" in r.message
+    assert len(looked) == 1
+
+
+def test_a_checked_goal_is_kept_when_the_collision_check_stops_answering(server, monkeypatch):
+    monkeypatch.setattr(ik_server, "REACH_SEARCH_TIME", 60.0)      # also on a busy computer
+    # The closer base is blocked, the farther one is valid, and the next closer one gets no answer.
+    server.contacts = [["table - base_link"], [], None]
+    r = _solve(server, FAR, 0.15)
+    assert r.success and r.positions == server.checked[1]
+    assert len(server.checked) == 3 and "not collision-checked" not in r.message
+
+
+def _count_goals(server, monkeypatch):
+    """The goals that the search computes, checked or not."""
+    looked, goals = [], server._goals
+
+    def counted(*args):
+        for r in goals(*args):
+            looked.append(r)
+            yield r
+    monkeypatch.setattr(server, "_goals", counted)
+    return looked
