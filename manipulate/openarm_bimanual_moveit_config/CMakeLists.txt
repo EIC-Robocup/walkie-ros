@@ -16,9 +16,23 @@ cmake_minimum_required(VERSION 3.22)
 project(openarm_bimanual_moveit_config)
 
 find_package(ament_cmake REQUIRED)
+find_package(moveit_core REQUIRED)
+find_package(pluginlib REQUIRED)
+
+# Planning response adapter listed in config/ompl_planning.yaml.
+add_library(unwrap_base_heading SHARED src/unwrap_base_heading.cpp)
+target_compile_features(unwrap_base_heading PRIVATE cxx_std_17)
+target_compile_options(unwrap_base_heading PRIVATE -Wall -Wextra -Wpedantic)
+ament_target_dependencies(unwrap_base_heading moveit_core pluginlib)
+install(TARGETS unwrap_base_heading DESTINATION lib)
+pluginlib_export_plugin_description_file(moveit_core planning_response_adapters.xml)
 
 if(BUILD_TESTING)
+  find_package(ament_cmake_gtest REQUIRED)
   find_package(ament_cmake_pytest REQUIRED)
+  ament_add_gtest(test_unwrap_base_heading test/test_unwrap_base_heading.cpp)
+  ament_target_dependencies(test_unwrap_base_heading moveit_core pluginlib)
+  target_link_libraries(test_unwrap_base_heading moveit_core::moveit_test_utils)
   # Checks that every link/joint named in the SRDF exists in the walkie URDF.
   ament_add_pytest_test(test_srdf_urdf_contract test/test_srdf_urdf_contract.py
     TIMEOUT 120)

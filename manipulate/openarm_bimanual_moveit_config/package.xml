@@ -1,5 +1,7 @@
 <?xml version="1.0"?>
-<!--
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<!-- Keep this comment below xml-model: pluginlib cannot read the file otherwise.
+
 　Copyright 2025 Enactic, Inc.
 
 　Licensed under the Apache License, Version 2.0 (the "License");
@@ -14,7 +16,6 @@
 　See the License for the specific language governing permissions and
 　limitations under the License.
 -->
-<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
 <package format="3">
   <name>openarm_bimanual_moveit_config</name>
   <version>0.3.0</version>
@@ -32,6 +33,9 @@
   <author email="openarm_dev@enactic.ai">Enactic, Inc.</author>
 
   <buildtool_depend>ament_cmake</buildtool_depend>
+
+  <depend>moveit_core</depend>
+  <depend>pluginlib</depend>
 
   <exec_depend>moveit_ros_move_group</exec_depend>
   <exec_depend>moveit_ros_perception</exec_depend>
@@ -66,6 +70,7 @@
   <exec_depend>rviz_default_plugins</exec_depend>
 
   <test_depend>action_msgs</test_depend>
+  <test_depend>ament_cmake_gtest</test_depend>
   <test_depend>ament_cmake_pytest</test_depend>
   <test_depend>ament_index_python</test_depend>
   <test_depend>python3-pytest</test_depend>

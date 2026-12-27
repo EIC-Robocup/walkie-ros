@@ -1,0 +1,7 @@
+<library path="unwrap_base_heading">
+  <class name="openarm_bimanual_moveit_config/UnwrapBaseHeading" type="openarm_bimanual_moveit_config::UnwrapBaseHeading" base_class_type="planning_interface::PlanningResponseAdapter">
+    <description>
+      Makes the heading of planar joints continuous along the path, so that the time parameterization does not turn the base the long way round.
+    </description>
+  </class>
+</library>

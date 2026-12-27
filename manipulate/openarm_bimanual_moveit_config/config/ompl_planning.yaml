@@ -2,7 +2,7 @@
 #
 # This file REPLACES the moveit_configs_utils default ompl_planning.yaml (the
 # builder loads this one because it exists in config/). The plugins/adapters
-# block below is copied verbatim from that default so OMPL still loads.
+# block below is copied from that default so OMPL still loads; UnwrapBaseHeading is ours.
 #
 # `planner_configs` IS defined below. Normally MoveItConfigsBuilder auto-merges
 # the full default planner_configs from ompl_defaults.yaml whenever this file
@@ -29,6 +29,8 @@ request_adapters:
   # - default_planning_request_adapters/CheckStartStateBounds
   - default_planning_request_adapters/CheckStartStateCollision
 response_adapters:
+  # Before the time parameterization, which would turn the base the long way round across +-pi.
+  - openarm_bimanual_moveit_config/UnwrapBaseHeading
   - default_planning_response_adapters/AddTimeOptimalParameterization
   - default_planning_response_adapters/ValidateSolution
   - default_planning_response_adapters/DisplayMotionPath
