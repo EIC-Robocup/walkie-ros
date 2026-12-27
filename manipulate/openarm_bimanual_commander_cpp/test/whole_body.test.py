@@ -36,6 +36,9 @@ FAR_RIGHT = (1.75, -0.15, 1.05)
 # In reach from there: the base has to stay.
 NEAR = (0.5, 0.2, 1.05)
 NEAR_RIGHT = (0.5, -0.2, 1.05)
+# Only just in reach: the hand could go on for 4 cm, and a grasp's approach needs 14.
+EDGE = (0.7, 0.2, 1.05)
+APPROACH = 0.14
 # The base controller ends within 3 cm and 0.05 rad of its goal, which is up to 5 cm more at the hand.
 HAND_TOLERANCE = 0.09
 WALL_X = 1.6
@@ -64,6 +67,15 @@ def far_goal(**changes):
     for name, value in changes.items():
         setattr(goal, name, value)
     return goal
+
+
+def side_grasp(position, **changes):
+    """Return the goal of a hand that points along x like `far_goal`, rolled as the arm holds it with ease.
+
+    Rolled the other way, the wrist is at its limits, and the hand cannot go on from anywhere.
+    """
+    x, y, z = position
+    return far_goal(x=x, y=y, z=z, pitch=-math.pi / 2.0, yaw=math.pi, **changes)
 
 
 class TestWholeBody(unittest.TestCase):
@@ -139,13 +151,26 @@ class TestWholeBody(unittest.TestCase):
         self.assert_near(self.client.hand('right'), FAR_RIGHT)
 
     def test_a_pose_in_reach_leaves_the_base_where_it_is(self):
-        x, y, z = NEAR
-        result = self.client.run(self.client.go_to_pose, far_goal(x=x, y=y, z=z))
+        result = self.client.run(self.client.go_to_pose, side_grasp(NEAR))
         self.assertTrue(result.success, result.status)
         self.assertLess(math.dist(self.client.hand('left'), NEAR), 0.01)
         self.assertLess(max(map(abs, self.base())), 0.005)
 
+    def test_a_pose_at_the_edge_of_reach_leaves_the_arm_room_to_go_on(self):
+        result = self.client.run(self.client.go_to_pose, side_grasp(EDGE))
+        self.assertTrue(result.success, result.status)
+        self.assert_near(self.client.hand('left'), EDGE)
+        base = self.base()
+        x, y, z = EDGE
+        ahead = (x + APPROACH, y, z)
+        result = self.client.run(self.client.go_to_pose, side_grasp(
+            ahead, group_name='left_arm_lift', cartesian_path=True))
+        self.assertTrue(result.success, result.status)
+        self.assertLess(math.dist(self.client.hand('left'), ahead), 0.01)
+        self.assertLess(math.dist(base, self.base()), 0.005)
+
     def test_two_poses_in_reach_leave_the_base_where_it_is(self):
+        # No goal lets these hands go on, with or without the base.
         result = self.client.run(self.client.go_to_bimanual_pose, GoToBimanualPose.Goal(
             group_name='whole_body_both_arms', left_pose=forward(NEAR),
             right_pose=forward(NEAR_RIGHT)))

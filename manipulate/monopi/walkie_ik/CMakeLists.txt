@@ -12,6 +12,7 @@ install(DIRECTORY launch DESTINATION share/${PROJECT_NAME})
 if(BUILD_TESTING)
   find_package(ament_cmake_pytest REQUIRED)
   ament_add_pytest_test(test_goal_ik test/test_goal_ik.py TIMEOUT 120)
+  ament_add_pytest_test(test_ik_server test/test_ik_server.py TIMEOUT 120)
 endif()
 
 ament_package()

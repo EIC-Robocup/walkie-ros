@@ -16,6 +16,12 @@ The answer has `joint_names` and `positions` (the group's MoveIt variables), `su
 remaining errors. With `success: false` the values are the closest configuration found and `message` says why
 (not reached, which joint is at its limit, or which links collide).
 
+The IK stops as soon as the hands reach their poses. When the base drives, the arm is then almost stretched out,
+and a straight move that follows (a grasp's approach) can run out of arm. Set `reach_margin` in the request to the
+distance (m) that the hands should still be able to go on in the direction they point, with the base standing. The
+base then comes closer. The margin is a wish: if no goal has it, the answer is the goal with the most reach, and
+`reach` says how far the hands can go on from it. Collisions on the way are not checked.
+
 ## The solver
 
 Damped least squares with joint-limit weighting and per-joint damping (base and lift damped harder, so the arms
@@ -65,7 +71,7 @@ the MonoPi demo's markers use them directly.
 | `walkie_ik/ik_server.py`, `scripts/monopi_ik_server` | The ROS service (TF, `/joint_states`, collision check, seeds) |
 | `walkie_ik/rotations.py` | Rotation helpers |
 | `launch/ik_server.launch.py` | The service node |
-| `test/test_goal_ik.py` | Offline tests: `pixi run python -m pytest manipulate/monopi/walkie_ik/test` |
+| `test/test_goal_ik.py`, `test/test_ik_server.py` | Offline tests: `pixi run python -m pytest manipulate/monopi/walkie_ik/test` |
 
 The service type `SolveIK` is defined in `walkie_hybrid_planner` (`srv/SolveIK.srv`): a package that generates
 ROS interfaces gets a Python module of its own name, which would hide this one.

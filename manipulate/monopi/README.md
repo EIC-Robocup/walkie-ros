@@ -30,7 +30,7 @@ the optimizer started. `use_monopi:=true` starts `monopi_ik_server` and makes th
 | `go_to_home`, `set_joint_position` | Joint goal, pipeline `MonoPi` (its plugin falls back to RRT-Connect by itself) |
 | `go_to_pose`, `go_to_pose_quat`, `go_to_pose_relative` (not Cartesian) on `left_arm`, `right_arm`, `left_arm_lift`, `right_arm_lift` | `/monopi_ik/solve` turns the pose of the group's end-effector link into a collision-free goal configuration, then a joint goal with `MonoPi` |
 | `go_to_bimanual_pose` on `both_arms`, `both_arms_lift` | The same, with a pose for each hand |
-| The same actions on `whole_body_left_arm`, `whole_body_right_arm`, `whole_body_both_arms` (only with `map_frame`) | First the same without the base (`left_arm_lift`, ...). Only if that finds no way, the goal IK also picks where the base stands, and the base drives there with the arms |
+| The same actions on `whole_body_left_arm`, `whole_body_right_arm`, `whole_body_both_arms` (only with `map_frame`) | First the same without the base (`left_arm_lift`, ...). Only if that finds no way, or no goal from which the hands can go straight on for `reach_margin` (0.15 m), the goal IK also picks where the base stands, and the base drives there with the arms |
 | `go_to_pose*` on `both_arms`, `both_arms_lift`; Cartesian paths | Unchanged (pose target, default pipeline; `computeCartesianPath`) |
 | Anything the goal IK or `MonoPi` cannot do | Unchanged: the pose target with the default pipeline (OMPL, the kinematics plugin's IK). Two-hand and whole-body pose goals have no such fallback and fail |
 

@@ -7,10 +7,12 @@ callers such as monopi_ik_server and the commander can ask for a group instead o
     goal = GoalIK(WalkieModel(".../walkie_description/mujoco/scene.xml"))
     res = goal.solve("left_arm_lift", state, [("openarm_left_hand", R, p)])
 
+For a goal from which the hands can go on in a straight line (a grasp's approach), see settle() and reach_on().
+
 Poses are in the IK's world frame: base_footprint for groups without the base (state x = y = yaw = 0), the
 map for the whole_body groups (state x, y, yaw = the base's pose in the map). No ROS in here.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 
 import mujoco
 import numpy as np
@@ -46,6 +48,8 @@ class GoalResult:
     position_errors: list           # per target, m
     rotation_errors: list           # per target, rad
     state: dict                     # the IK state (IK joint names)
+    targets: dict = field(default_factory=dict)     # {side: Target of the hand's TCP}
+    reach: float = 0.0              # m that the hands can go on from here (set by the caller of reach_on)
 
 
 def side_of(link: str) -> str | None:
@@ -126,15 +130,26 @@ class GoalIK:
             tgt[side] = _target(T)
         res = self.ik.solve(state, tgt, base_groups=base_groups,
                             desired_base={"x": state["x"], "y": state["y"], "yaw": state["yaw"]})
-        pos = [res.errors[side_of(link)][0] for link, _, _ in targets]
-        rot = [res.errors[side_of(link)][1] or 0.0 for link, _, _ in targets]
+        pos, rot = _errors(res.errors, tgt)
         if res.reached:
             msg = f"reached by {res.solver}"
         else:
             worst = max(range(len(targets)), key=lambda k: pos[k])
             msg = (f"not reached: {targets[worst][0]} {100 * pos[worst]:.1f} cm, {np.degrees(rot[worst]):.0f} deg off"
                    + self._limits_text(res.state, sides, base_groups))
-        return GoalResult(res.reached, msg, res.solver, *self._values(group, res.state), pos, rot, res.state)
+        return GoalResult(res.reached, msg, res.solver, *self._values(group, res.state), pos, rot, res.state, tgt)
+
+    def settle(self, group: str, goal: GoalResult) -> GoalResult:
+        """A reached goal of a whole_body group with the base closer, so that the arms are less stretched."""
+        s = self.ik.settle(goal.state, goal.targets, GROUPS[group][1])
+        pos, rot = _errors(self.ik.settler.errors(s, goal.targets), goal.targets)
+        return replace(goal, positions=self._values(group, s)[1], position_errors=pos, rotation_errors=rot, state=s)
+
+    def reach_on(self, group: str, goal: GoalResult, distance: float) -> float:
+        """How far (m, at most distance) the group can move the target hands on from a reached goal, each in the
+        direction it points and with the base standing. Collisions are not checked."""
+        lift = tuple(g for g in GROUPS[group][1] if g == "lift")
+        return self.ik.reach_on(goal.state, goal.targets, distance, lift)
 
     def _values(self, group, s):
         names = self.variables(group)
@@ -153,6 +168,11 @@ class GoalIK:
     def _fail(self, group, state, msg):
         names, values = self._values(group, state) if group in GROUPS else ([], [])
         return GoalResult(False, msg, None, names, values, [], [], dict(state))
+
+
+def _errors(errors, targets):
+    """({side: (m, rad)}, {side: target}) -> the position and rotation errors in the order of the targets."""
+    return [errors[side][0] for side in targets], [errors[side][1] or 0.0 for side in targets]
 
 
 def _target(T):

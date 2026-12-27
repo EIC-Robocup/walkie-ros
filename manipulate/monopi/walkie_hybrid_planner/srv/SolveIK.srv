@@ -6,8 +6,12 @@ string group_name                 # MoveIt group whose joints may move: left_arm
                                   #   whole_body_left_arm, whole_body_right_arm or whole_body_both_arms
 string[] link_names               # per target: openarm_<side>_hand or openarm_<side>_hand_tcp
 geometry_msgs/PoseStamped[] poses # per target: the link's pose; an empty frame_id means base_footprint
+float64 reach_margin              # m that every target hand should still be able to go on from the goal, in the
+                                  #   direction it points (its z axis) and with the base standing; collisions on
+                                  #   the way are not checked. A wish: see reach. 0 = any goal will do
 ---
 bool success                      # every target reached within the tolerances
+float64 reach                     # m that the hands can go on from the goal, at most reach_margin
 string message
 string solver                     # which IK solver reached them ("null-space DLS", "DLS", "DLS, one damping")
 string[] joint_names              # the group's variables (MoveIt names) and their goal values; also set when

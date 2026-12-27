@@ -200,6 +200,9 @@ public:
         monopi_ik_client_ = node_->create_client<SolveIK>(
             node_->declare_parameter<std::string>("monopi_ik_service", "/monopi_ik/solve"),
             rclcpp::ServicesQoS(), callback_group_);
+        // Pose goals of the whole_body* groups: how far (m) the hands should still be able to go straight on
+        // from the goal without driving, which is what a grasp does next. Read on every command.
+        node_->declare_parameter<double>("reach_margin", 0.15);
 
         // While a whole-body plan runs, collision-check the rest of it against the live planning scene and
         // stop if something is in the way (executePlan). Read at the start of each motion.
@@ -1255,35 +1258,45 @@ public:
         return ok;
     }
 
-    // Goal configuration that puts each link at its pose, from the MonoPi goal IK. False if the IK is not
-    // running or does not reach the poses.
-    bool monopiGoal(std::shared_ptr<MoveGroupInterface> group, const std::string & group_name,
-                    const std::vector<std::string> & links,
-                    const std::vector<geometry_msgs::msg::PoseStamped> & poses,
-                    std::map<std::string, double> & goal)
+    struct IkGoal
+    {
+        std::shared_ptr<MoveGroupInterface> group;
+        std::string group_name;
+        std::map<std::string, double> joints;
+        double reach;       // m that the hands can go on from there, at most the reach_margin asked for
+    };
+
+    // Goal configuration that puts each link at its pose, from the MonoPi goal IK, if possible one from which
+    // the hands can go straight on for reach_margin (m). Nothing if the IK is not running or does not reach
+    // the poses.
+    std::optional<IkGoal> monopiGoal(std::shared_ptr<MoveGroupInterface> group, const std::string & group_name,
+                                     const std::vector<std::string> & links,
+                                     const std::vector<geometry_msgs::msg::PoseStamped> & poses,
+                                     double reach_margin)
     {
         const bool no_link = std::count(links.begin(), links.end(), "") > 0;
         if (no_link || !monopi_ik_client_->wait_for_service(std::chrono::milliseconds(200))) {
             RCLCPP_WARN(node_->get_logger(), "[%s] MonoPi IK %s", group_name.c_str(),
                         no_link ? "skipped: the group has no end-effector link"
                                 : "service not available");
-            return false;
+            return std::nullopt;
         }
         auto req = std::make_shared<SolveIK::Request>();
         req->group_name = group_name;
         req->link_names = links;
         req->poses = poses;
+        req->reach_margin = reach_margin;
         auto future = monopi_ik_client_->async_send_request(req);
         if (future.wait_for(std::chrono::duration<double>(monopi_ik_timeout_)) != std::future_status::ready) {
             monopi_ik_client_->remove_pending_request(future);
             RCLCPP_WARN(node_->get_logger(), "[%s] MonoPi IK: no answer in %.1f s", group_name.c_str(),
                         monopi_ik_timeout_);
-            return false;
+            return std::nullopt;
         }
         const auto res = future.get();
         if (!res->success) {
             RCLCPP_WARN(node_->get_logger(), "[%s] MonoPi IK: %s", group_name.c_str(), res->message.c_str());
-            return false;
+            return std::nullopt;
         }
         // the IK's variables must be exactly the group's (e.g. not with right_joint2_fixed)
         const auto & vars = group->getRobotModel()->getJointModelGroup(group->getName())->getVariableNames();
@@ -1292,13 +1305,13 @@ public:
         if (want != got || res->joint_names.size() != res->positions.size()) {
             RCLCPP_WARN(node_->get_logger(), "[%s] MonoPi IK returned other joints than the group's",
                         group_name.c_str());
-            return false;
+            return std::nullopt;
         }
-        goal.clear();
+        IkGoal goal{group, group_name, {}, res->reach};
         for (size_t i = 0; i < res->joint_names.size(); ++i)
-            goal[res->joint_names[i]] = res->positions[i];
+            goal.joints[res->joint_names[i]] = res->positions[i];
         RCLCPP_INFO(node_->get_logger(), "[%s] MonoPi IK: %s", group_name.c_str(), res->message.c_str());
-        return true;
+        return goal;
     }
 
     // Set the joint target of a whole_body* group, base pose included (variables virtual_joint/x, /y and
@@ -1337,32 +1350,51 @@ public:
         return true;
     }
 
+    bool planToIkGoal(const IkGoal & goal, MoveGroupInterface::Plan & plan)
+    {
+        if (movesBase(goal.group_name) ? !setWholeBodyTarget(goal.group, goal.joints)
+                                       : !goal.group->setJointValueTarget(goal.joints))
+            return false;
+        // The joints are the solution for the hand's pose; 0.02 rad on each would leave the hand 2 cm off.
+        goal.group->setGoalJointTolerance(1e-3);
+        return planJointGoal(goal.group, plan);
+    }
+
     // Plan to poses that only the MonoPi goal IK can solve: a whole_body* group, or both hands.
-    // A whole_body* group drives only where the arms and the lift cannot get there alone. The IK would move
-    // the base a few centimetres for almost any pose, and every drive shifts the localization that the
-    // caller's map poses came from.
+    // A whole_body* group drives only where the arms and the lift cannot get there alone, or could not go on
+    // from there by reach_margin. The IK would move the base a few centimetres for almost any pose, and every
+    // drive shifts the localization that the caller's map poses came from. Goals with less reach are the last
+    // resort, again without the base first.
     bool planIkGoal(std::shared_ptr<MoveGroupInterface> group, const std::string & group_name,
                     const std::vector<std::string> & links,
                     const std::vector<geometry_msgs::msg::PoseStamped> & poses, MoveGroupInterface::Plan & plan)
     {
-        if (movesBase(group_name)) {
-            const std::string arms = withoutBase(group_name);
-            auto arms_group = getGroup(arms);
-            arms_group->setStartStateToCurrentState();
-            if (planIkGoal(arms_group, arms, links, poses, plan)) {
-                RCLCPP_INFO(node_->get_logger(), "[%s] in reach: the base stays", group_name.c_str());
+        if (!movesBase(group_name)) {
+            const auto goal = monopiGoal(group, group_name, links, poses, 0.0);
+            return goal && planToIkGoal(*goal, plan);
+        }
+        const double margin = node_->get_parameter("reach_margin").as_double();
+        const std::string arms = withoutBase(group_name);
+        auto arms_group = getGroup(arms);
+        arms_group->setStartStateToCurrentState();
+        std::vector<IkGoal> stretched;
+        for (const auto & [candidate, name] : {std::pair{arms_group, arms}, std::pair{group, group_name}}) {
+            const auto goal = monopiGoal(candidate, name, links, poses, margin);
+            if (!goal) continue;
+            if (goal->reach < margin) {
+                stretched.push_back(*goal);
+            } else if (planToIkGoal(*goal, plan)) {
+                RCLCPP_INFO(node_->get_logger(), "[%s] planned with %s", group_name.c_str(), name.c_str());
                 return true;
             }
-            RCLCPP_INFO(node_->get_logger(), "[%s] no way with the base standing: planning to drive it",
-                        group_name.c_str());
         }
-        std::map<std::string, double> goal;
-        if (!monopiGoal(group, group_name, links, poses, goal)) return false;
-        if (movesBase(group_name) ? !setWholeBodyTarget(group, goal) : !group->setJointValueTarget(goal))
-            return false;
-        // The joints are the solution for the hand's pose; 0.02 rad on each would leave the hand 2 cm off.
-        group->setGoalJointTolerance(1e-3);
-        return planJointGoal(group, plan);
+        for (const auto & goal : stretched) {
+            if (!planToIkGoal(goal, plan)) continue;
+            RCLCPP_WARN(node_->get_logger(), "[%s] planned with %s, but the hands can only go on for %.2f m",
+                        group_name.c_str(), goal.group_name.c_str(), goal.reach);
+            return true;
+        }
+        return false;
     }
 
     // Plan to a pose of the group's end-effector link (in the group's pose reference frame `frame`). With

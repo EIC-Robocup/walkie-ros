@@ -16,6 +16,7 @@ from geometry_msgs.msg import Point, Quaternion  # noqa: E402
 from walkie_ik import WalkieModel  # noqa: E402
 from walkie_ik.goal_ik import GoalIK  # noqa: E402
 from walkie_ik.ik_server import _matrix  # noqa: E402
+from walkie_ik.rotations import euler_ZYX_to_rotmat  # noqa: E402
 
 
 def _scene():
@@ -120,6 +121,48 @@ def test_whole_body_one_arm_keeps_the_other(goal, side, other):
     assert r.joint_names == ["virtual_joint/x", "virtual_joint/y", "virtual_joint/theta", "lift_joint"] + [
         f"openarm_{side}_joint{i}" for i in range(1, 8)]
     assert all(r.state[f"q_{other}{i}"] == home[f"q_{other}{i}"] for i in range(1, 8))
+
+
+def _side_grasp(yaw, position):
+    """Pose of a hand at position that points along yaw, with the fingers level."""
+    return euler_ZYX_to_rotmat(0.0, -np.pi / 2, yaw + np.pi), np.array(position)
+
+
+@pytest.mark.parametrize("yaw, position", [(0.0, (0.75, -0.2, 0.9)), (0.4, (0.7, 0.1, 0.9)), (-0.3, (0.8, -0.3, 1.0))])
+def test_a_settled_whole_body_goal_leaves_room_for_the_approach(goal, yaw, position):
+    home = dict(goal.walkie.home_state)
+    R, p = _side_grasp(yaw, position)
+    targets = [("openarm_right_hand", R, p)]
+    assert not goal.solve("right_arm_lift", home, targets).success       # the base has to drive
+    first = goal.solve("whole_body_right_arm", home, targets)
+    settled = goal.settle("whole_body_right_arm", first)
+    pe, re = _reached(goal, settled.state, "right", R, p, "openarm_right_hand")
+    assert pe < 0.006 and re < 0.035
+    assert settled.position_errors[0] < 0.006
+    assert settled.joint_names == first.joint_names and settled.positions != first.positions
+    assert goal.reach_on("whole_body_right_arm", settled, 0.15) == 0.15
+
+
+def test_reach_on_is_what_the_arm_and_lift_can_do_with_the_base_standing(goal):
+    home = dict(goal.walkie.home_state)
+    R, p = _side_grasp(0.0, (0.5, -0.2, 0.9))
+    r = goal.solve("right_arm_lift", home, [("openarm_right_hand", R, p)])
+    assert r.success, r.message
+    reach = goal.reach_on("whole_body_right_arm", r, 1.0)
+    assert 0.1 < reach < 0.6                                              # an arm's length, not a drive
+    for ahead, possible in ((reach - 0.02, True), (reach + 0.05, False)):
+        further = goal.solve("right_arm_lift", home, [("openarm_right_hand", R, p + ahead * R[:, 2])])
+        assert further.success == possible, (ahead, further.message)
+
+
+def test_reach_on_takes_two_hands_as_far_as_both_can_go(goal):
+    home = dict(goal.walkie.home_state)
+    near, far = _side_grasp(0.0, (0.45, -0.2, 0.9)), _side_grasp(0.0, (0.6, 0.2, 0.9))
+    both = goal.solve("both_arms_lift", home, [("openarm_right_hand", *near), ("openarm_left_hand", *far)])
+    alone = goal.solve("left_arm_lift", home, [("openarm_left_hand", *far)])
+    assert both.success and alone.success, (both.message, alone.message)
+    assert goal.reach_on("both_arms_lift", both, 1.0) == pytest.approx(
+        goal.reach_on("left_arm_lift", alone, 1.0), abs=0.03)
 
 
 def test_whole_body_both_arms_reaches_two_poses(goal):

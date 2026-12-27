@@ -243,6 +243,7 @@ expose them.
 | `gripper_speed` | `0.1` from the launch file (`1.0` in code) | Gripper ramp speed; `<= 0` disables the ramp |
 | `grasp_scene_action` | `none` | `grasp`, `place`, or `none`, see [Grippers](#grippers) |
 | `use_monopi` | `false` (launch argument of the same name) | Plan with the [MonoPi pipeline](#with-the-walkie_hybrid-pipeline) and its goal IK, falling back to the old planning |
+| `reach_margin` | `0.15` | Pose goals of the `whole_body*` groups: how far, in metres, the hands should still be able to go straight on from the goal without driving, for a grasp's approach |
 | `stop_when_blocked` | `true` | Stop a whole-body motion when MoveIt's planning scene blocks the rest of its path |
 
 !!! warning "The arms no longer run at full speed"
@@ -742,8 +743,9 @@ pixi run ros2 launch openarm_bimanual_commander_cpp commander.launch.py map_fram
 ```
 
 It then also takes `whole_body_left_arm`, `whole_body_right_arm` and
-`whole_body_both_arms`. A pose that the arms and the lift can reach alone leaves
-the base where it is. For any other pose, the goal IK `monopi_ik_server` picks
+`whole_body_both_arms`. A pose that the arms and the lift can reach alone, with
+`reach_margin` to spare for a straight approach, leaves the base where it is.
+For any other pose, the goal IK `monopi_ik_server` picks
 where the base stands, and `move_group` plans and runs one motion of base, lift
 and arms. The base then ends within 3 cm and 0.05 rad of its goal; send the pose
 again to the arm + lift group for the last centimetres.

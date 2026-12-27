@@ -74,7 +74,9 @@ pose goals always use the goal IK; without `use_monopi`, the default pipeline pl
 ## Whole-body goals
 
 The `whole_body*` groups drive the base, move the lift and move the arm in one motion. For a pose that the arm and the
-lift can reach alone, the base stays where it is. The groups need `move_group` and the commander started with the same
+lift can reach alone, the base stays where it is, unless the hand could then not go on for another 15 cm in the
+direction it points. That leaves room for a grasp's straight approach (parameter `reach_margin`, in metres; `0` drives
+only for poses out of reach). The groups need `move_group` and the commander started with the same
 `map_frame`, and TF from that frame to `base_footprint` (Nav2's localization).
 
 | Interface | What it does with a `whole_body*` group |

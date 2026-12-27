@@ -8,8 +8,10 @@ configuration of a MoveIt group (GoalIK: null-space DLS, then two plainer DLS so
 now (/joint_states; for whole_body also TF map_frame -> base_footprint). The IK itself knows no collisions, so
 with check_validity every reached goal is checked with move_group's /check_state_validity (self-collision, the
 planning scene, the octomap); a goal in collision is solved again from the arms' rest pose and from home, and if
-all of them collide the answer is success = false with the contacts. Plan to the result with MoveIt (pipeline
-MonoPi).
+all of them collide the answer is success = false with the contacts. With a reach_margin, a goal from which the
+hands cannot go on that far (GoalIK.reach_on) is solved again in the same way, and a driven base first comes
+closer (GoalIK.settle); if no goal has the margin, the answer is the one with the most reach. Plan to the result
+with MoveIt (pipeline MonoPi).
 
 Parameters: model (MJCF of walkie_description, default mujoco/scene.xml), map_frame (map), base_joint
 (virtual_joint, the planar joint of group whole_body), joint_state_timeout (s, 1.0: older joint states fail),
@@ -38,6 +40,7 @@ from .goal_ik import GROUPS, GoalIK
 from .walkie_model import ARM_JOINTS, WALKIE_JOINTS, WalkieModel
 
 BASE_FRAME = "base_footprint"
+REACH_SEARCH_TIME = 1.0         # s: with a valid goal found, look no longer than this for one with more reach
 
 
 def _matrix(q, t):
@@ -134,27 +137,47 @@ class IKServer(Node):
         res = future.result()
         return [] if res.valid else sorted({f"{c.contact_body_1} - {c.contact_body_2}" for c in res.contacts})
 
-    def _solve_valid(self, group, state, targets):
-        first = None
-        for k, seed in enumerate(self._seeds(group, state) if self.check_validity else [state]):
+    def _goals(self, group, state, targets, margin):
+        """Goals to choose from, the preferred one first. Not all are reached; none is collision-checked."""
+        for k, seed in enumerate(self._seeds(group, state) if self.check_validity or margin else [state]):
             r = self.goal.solve(group, seed, targets)
+            if r.success and k:
+                r.message += f" (from seed {('rest pose', 'home')[k - 1]})"
+            if r.success and margin:
+                if "xy" in GROUPS[group][1]:
+                    settled = self.goal.settle(group, r)
+                    settled.reach = self.goal.reach_on(group, settled, margin)
+                    yield settled
+                r.reach = self.goal.reach_on(group, r, margin)
+            yield r
+
+    def _solve_valid(self, group, state, targets, margin):
+        """The first valid goal from which the hands can go on by margin, or else the one with the most reach;
+        without any valid goal, why not."""
+        best = failed = None
+        start = time.monotonic()
+        for r in self._goals(group, state, targets, margin):
+            if best and time.monotonic() - start > REACH_SEARCH_TIME:
+                break
             if not r.success:
-                first = first or r
+                failed = failed or r
                 continue
-            if not self.check_validity:
-                return r
-            contacts = self._collisions(group, r.joint_names, r.positions)
+            if best and r.reach <= best.reach:
+                continue
+            contacts = self._collisions(group, r.joint_names, r.positions) if self.check_validity else []
+            if contacts:
+                r.success = False
+                r.message = f"goal in collision ({', '.join(contacts[:3])})"
+                failed = failed if failed and failed.message.startswith("goal in collision") else r
+                continue
             if contacts is None:
                 r.message += " (not collision-checked: /check_state_validity did not answer)"
-                return r
-            if not contacts:
-                if k:
-                    r.message += f" (from seed {('rest pose', 'home')[k - 1]}; the closer goals collide)"
-                return r
-            r.success = False
-            r.message = f"goal in collision ({', '.join(contacts[:3])})"
-            first = first if first and first.message.startswith("goal in collision") else r
-        return first
+            best = r
+            if r.reach >= margin or contacts is None:
+                break
+        if best and best.reach < margin:
+            best.message += f"; from there, the hands can go on for {100 * best.reach:.0f} of {100 * margin:.0f} cm"
+        return best or failed
 
     def _on_solve(self, req, res):
         t0 = time.monotonic()
@@ -163,6 +186,8 @@ class IKServer(Node):
                 raise RuntimeError(f"group '{req.group_name}' not supported (one of {', '.join(GROUPS)})")
             if len(req.link_names) != len(req.poses):
                 raise RuntimeError("link_names and poses differ in length")
+            if not 0.0 <= req.reach_margin < math.inf:
+                raise RuntimeError(f"reach_margin {req.reach_margin} is not a distance")
             with_base = "xy" in GROUPS[req.group_name][1]
             world = self.map_frame if with_base else BASE_FRAME
             state = self._state(with_base)
@@ -177,12 +202,13 @@ class IKServer(Node):
                     T = self._lookup(world, frame) @ T
                 targets.append((link, T[:3, :3], T[:3, 3]))
             with self.lock:
-                r = self._solve_valid(req.group_name, state, targets)
+                r = self._solve_valid(req.group_name, state, targets, req.reach_margin)
         except Exception as e:           # answer every request, whatever went wrong
             res.success, res.message = False, f"{type(e).__name__}: {e}" if not isinstance(e, RuntimeError) else str(e)
             self.get_logger().error(f"{req.group_name}: {res.message}")
             return res
         res.success, res.message, res.solver = r.success, r.message, r.solver or ""
+        res.reach = r.reach if r.success else 0.0
         res.joint_names, res.positions = r.joint_names, r.positions
         res.position_errors, res.rotation_errors = r.position_errors, r.rotation_errors
         text = f"{req.group_name}: {r.message} ({time.monotonic() - t0:.2f} s)"
