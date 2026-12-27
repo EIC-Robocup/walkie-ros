@@ -122,9 +122,15 @@ obstacles lower than `ground_filter_z`. The input (`point_cloud_topic`) must be 
 
 Use `map_frame:=odom` for whole-body plans among obstacles. Voxels stay where they were written in the map frame, so in
 `map` each localization correction leaves the octomap beside the real obstacles. In `odom` the last few metres of a
-drive agree to a few centimetres. Older voxels are off by more, and the camera erases them when it looks through them.
-Do not call `/clear_octomap` in front of furniture: the camera does not see the edge of a table that the robot stands
-at, and MoveIt would plan the arm through it.
+drive agree to a few centimetres. Two limits remain:
+
+- **Older voxels are off by more.** The camera erases a voxel only when it looks through it and measures something
+  behind it, so voxels beside or behind the robot, and nearer than about 0.5 m, stay. After a long drive back to a
+  place, call `/clear_octomap` while the robot is still in the open. Do not call it in front of furniture: the camera
+  does not see the edge of a table that the robot stands at, and MoveIt would plan the arm through it.
+- **`odom` does not notice a base that slips or is held.** It adds up the commanded wheel speeds
+  (`open_loop: true` in the controller files), so the plan counts as followed while the base stands still. In `map`
+  the localization can show it.
 
 To run the
 optimizer separately (for example to restart it): `ros2 launch walkie_hybrid_planner hybrid_optimizer.launch.py`

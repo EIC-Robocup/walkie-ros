@@ -81,8 +81,10 @@ pixi run ros2 launch openarm_bimanual_commander_cpp commander.launch.py
 ```
 
 !!! note
-    In a simulation, add `use_sim_time:=true`. To move the base with the arms, add
-    `map_frame:=odom`, see [Whole-body planning](#whole-body-planning).
+    In a simulation, add `use_sim_time:=true`. To move the base with the arms, start
+    both MoveIt and the commander with `map_frame:=odom`. The two values must be the
+    same, and MoveIt in MuJoCo uses `map` unless told otherwise. See
+    [Whole-body planning](#whole-body-planning).
 
 ### On the real robot
 
@@ -475,9 +477,11 @@ backends that publish a 3D sensor. In MuJoCo it reads only the head camera
     it, whole-body goals fail because the wheels touch the floor voxels.
     Start it with `map_frame:=odom`: in `map`, a localization correction moves
     the frame under the voxels and leaves them beside the real obstacles.
-    Do not call `/clear_octomap` in front of furniture. The head camera does
-    not see the edge of a table that the robot stands at, and MoveIt would
-    plan the arm through it.
+    `odom` drifts slowly, and the camera erases only the old voxels it looks
+    through. Before going back to a place after a long drive, call
+    `/clear_octomap` while the robot is still in the open. Do not call it in
+    front of furniture. The head camera does not see the edge of a table that
+    the robot stands at, and MoveIt would plan the arm through it.
 
     The octomap reaches the hybrid planners in `/monitored_planning_scene`.
     At 2 cm it grows to several MB as more of the room is seen (about 13 MB/s
@@ -744,6 +748,8 @@ trajectory by itself.
 Start MoveIt with `map_frame:=odom`, and the commander with the same value.
 In `odom` the octomap stays on the real obstacles when the localization
 corrects the robot's place in the map. Goals may still name poses in `map`.
+The wheel odometry adds up commanded speeds, so in `odom` the robot does not
+notice a base that slips or is held by something: watch it while it drives.
 
 ```bash
 pixi run ros2 launch openarm_bimanual_commander_cpp commander.launch.py map_frame:=odom use_sim_time:=true

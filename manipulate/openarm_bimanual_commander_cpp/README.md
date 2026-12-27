@@ -88,7 +88,8 @@ octomap beside the real obstacles. Goals may still name poses in `map`.
 | `set_joint_position` | The first three values are the base's x, y (m) and heading (rad) in `map_frame` |
 
 - **After a drive, the base ends within 3 cm and 0.05 rad** of its goal, so the hand can be several centimetres off.
-  To finish precisely, send the same pose to the arm + lift group (`left_arm_lift`, ...) with `frame_id` set to `map_frame`.
+  To finish precisely, send the same pose to the arm + lift group (`left_arm_lift`, ...), in the same fixed frame as
+  before (`map` or `odom`). A pose given in a frame of the robot must first be transformed to one of these before the drive.
 - **The base does not pass Nav2's collision monitor.** Before and during the motion, the commander checks the rest of
   the path against `move_group`'s planning scene every 0.2 s, and stops when something is in the way. It only sees what
   the planning scene has: people that no sensor of `move_group` sees do not stop the robot. The parameter
