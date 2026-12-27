@@ -25,7 +25,7 @@ import time
 import numpy as np
 import rclpy
 from ament_index_python.packages import get_package_share_directory
-from rclpy.callback_groups import ReentrantCallbackGroup
+from rclpy.callback_groups import MutuallyExclusiveCallbackGroup, ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
 from geometry_msgs.msg import Transform
 from moveit_msgs.msg import RobotState
@@ -41,7 +41,9 @@ from .walkie_model import ARM_JOINTS, WALKIE_JOINTS, WalkieModel
 
 BASE_FRAME = "base_footprint"
 REACH_SEARCH_TIME = 1.0         # s: with a valid goal found, look no longer than this for one with more reach
-SEARCH_TIME = 2.0               # s: try no other goal after this. The commander waits 3 s for the answer
+SEARCH_TIME = 2.0               # s: try no other goal after this
+CHECK_TIME = 2.5                # s: wait no longer than this for a collision check. The commander waits 3 s in all
+THREADS = 3                     # one solve, and the callbacks it waits for
 
 
 def _matrix(q, t):
@@ -68,7 +70,6 @@ class IKServer(Node):
         self.check_validity = self.declare_parameter("check_validity", True).value
         self.validity_timeout = self.declare_parameter("validity_timeout", 1.0).value
         self.goal = GoalIK(WalkieModel(model), base_joint)
-        self.lock = threading.Lock()
         self.js, self.js_stamp = {}, None
         cb = ReentrantCallbackGroup()
         self.tf = Buffer()
@@ -76,7 +77,9 @@ class IKServer(Node):
         self.create_subscription(JointState, "/joint_states", self._on_js, 20, callback_group=cb)
         self.validity = self.create_client(GetStateValidity, "/check_state_validity", callback_group=cb)
         from walkie_hybrid_planner.srv import SolveIK
-        self.create_service(SolveIK, "~/solve", self._on_solve, callback_group=cb)
+        # One request at a time, and the others wait outside the executor: a solve waits for the answer of
+        # /check_state_validity, which needs a free thread.
+        self.create_service(SolveIK, "~/solve", self._on_solve, callback_group=MutuallyExclusiveCallbackGroup())
         self.get_logger().info(f"ready: {self.resolve_service_name('~/solve')} (model {model})")
 
     def _on_js(self, msg):
@@ -114,7 +117,7 @@ class IKServer(Node):
             out.append(s)
         return out
 
-    def _collisions(self, group, names, values):
+    def _collisions(self, group, names, values, timeout):
         """Contacts of the goal in move_group's planning scene ([] = valid); None if it cannot be checked."""
         if not self.validity.wait_for_service(timeout_sec=0.2):
             return None
@@ -132,7 +135,7 @@ class IKServer(Node):
         done = threading.Event()
         future = self.validity.call_async(GetStateValidity.Request(robot_state=rs, group_name=group))
         future.add_done_callback(lambda _: done.set())
-        if not done.wait(self.validity_timeout):
+        if not done.wait(timeout):
             self.validity.remove_pending_request(future)
             return None
         res = future.result()
@@ -167,7 +170,11 @@ class IKServer(Node):
                 continue
             if best and r.reach <= best.reach:
                 continue
-            contacts = self._collisions(group, r.joint_names, r.positions) if self.check_validity else []
+            left = CHECK_TIME - (time.monotonic() - start)
+            if left <= 0.0 and (best or failed):
+                break
+            contacts = self._collisions(group, r.joint_names, r.positions, min(
+                self.validity_timeout, max(0.1, left))) if self.check_validity else []
             if contacts:
                 r.success = False
                 r.message = f"goal in collision ({', '.join(contacts[:3])})"
@@ -206,8 +213,7 @@ class IKServer(Node):
                 if frame != world:
                     T = self._lookup(world, frame) @ T
                 targets.append((link, T[:3, :3], T[:3, 3]))
-            with self.lock:
-                r = self._solve_valid(req.group_name, state, targets, req.reach_margin)
+            r = self._solve_valid(req.group_name, state, targets, req.reach_margin)
         except Exception as e:           # answer every request, whatever went wrong
             res.success, res.message = False, f"{type(e).__name__}: {e}" if not isinstance(e, RuntimeError) else str(e)
             self.get_logger().error(f"{req.group_name}: {res.message}")
@@ -227,7 +233,7 @@ class IKServer(Node):
 def main():
     rclpy.init()
     node = IKServer()
-    executor = MultiThreadedExecutor(num_threads=3)
+    executor = MultiThreadedExecutor(num_threads=THREADS)
     executor.add_node(node)
     try:
         executor.spin()
