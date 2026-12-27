@@ -271,4 +271,5 @@ optimizer's own clearance check), `region_margin` (1.3 m, distance field), `spee
 | `examples/chula_demo.py` | Chula PAT14-6 demo |
 | `scripts/ground_truth_localization.py` | Simulation only: TF `map` -> `odom` from MuJoCo's ground truth |
 | `test/test_optimizer.py` | Offline tests (`PYTHONPATH=manipulate/monopi/walkie_hybrid_planner/.venv/lib/python3.12/site-packages pixi run python -m pytest manipulate/monopi/walkie_hybrid_planner/test`) |
+| `test/test_heading_across_pi.cpp` | The plugin with a stand-in optimizer: a base turn across ±π stays short (`colcon test`) |
 | `pyproject.toml`, `uv.lock` | The venv's PyTorch |

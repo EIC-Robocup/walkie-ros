@@ -59,6 +59,17 @@ install(PROGRAMS
 install(DIRECTORY config launch DESTINATION share/${PROJECT_NAME})
 
 if(BUILD_TESTING)
+  # The installed planner plugin, against a stand-in optimizer service.
+  find_package(ament_cmake_gtest REQUIRED)
+  ament_add_gtest(test_heading_across_pi test/test_heading_across_pi.cpp TIMEOUT 120)
+  target_link_libraries(test_heading_across_pi
+    ${cpp_typesupport_target}
+    moveit_core::moveit_planning_interface
+    moveit_core::moveit_planning_scene
+    moveit_core::moveit_test_utils
+    pluginlib::pluginlib
+    rclcpp::rclcpp
+  )
   # needs PyTorch from the package's venv (see README.md); without it the test is not added
   set(_venv_site "${CMAKE_CURRENT_SOURCE_DIR}/.venv/lib/python3.12/site-packages")
   if(EXISTS "${_venv_site}")

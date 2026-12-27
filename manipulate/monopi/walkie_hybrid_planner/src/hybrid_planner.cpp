@@ -324,8 +324,12 @@ private:
         for (std::size_t j = 0; j < n; ++j)
           path[i][j] = resp->positions[offset + i * n + j];
       offset += len * n;
+      std::vector<double> end = q_goal;
+      for (std::size_t j = 0; j < n; ++j)
+        if (isHeading(names[j]))  // the optimizer's path is unwrapped: end on its turn, not a full turn away
+          end[j] = path.back()[j] + wrap(q_goal[j] - path.back()[j]);
       path.front() = q_start;
-      path.back() = q_goal;
+      path.back() = end;
       for (int rounds = p.chaikin_rounds; rounds >= 0; --rounds)
       {
         const Path curve = rounds > 0 ? chaikin(path, rounds) : path;
