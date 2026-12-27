@@ -71,20 +71,28 @@ class SimulatedBase(Node):
         return [factor for name, factor in self.factors if name == CONTROLLERS[0]]
 
 
+def start_controller(node):
+    node.process = subprocess.Popen([sys.executable, SCRIPT])
+
+
 @pytest.fixture
-def base():
+def base(monkeypatch):
+    # Not the shell's domain: a robot or simulation there would obey this test's /cmd_vel and "stop".
+    monkeypatch.setenv("ROS_DOMAIN_ID", str(60 + os.getpid() % 15))
     rclpy.init()
     node = SimulatedBase()
     executor = SingleThreadedExecutor()
     executor.add_node(node)
     thread = threading.Thread(target=executor.spin, daemon=True)
     thread.start()
-    node.process = subprocess.Popen([sys.executable, SCRIPT])
+    start_controller(node)
     try:
         assert node.client.wait_for_server(timeout_sec=20.0), "the action server did not start"
         wait_for(lambda: node.count_publishers("/lift_controller/speed_scaling_input") == 1)
         wait_for(lambda: node.count_subscribers("/tf") >= 1)
         time.sleep(0.5)          # its TF buffer
+        node.events.clear()      # the stop at startup
+        node.factors.clear()
         yield node
     finally:
         node.process.terminate()
@@ -212,13 +220,26 @@ def test_a_new_goal_replaces_the_running_one(base):
     assert base.events == []              # it would stop the new motion's arms
 
 
-def test_shutting_down_mid_motion_stops_the_base(base):
+def test_shutting_down_mid_motion_stops_the_base_and_the_arms(base):
     base.gain = 0.4                       # behind its path, so the arms are slowed down
     send(base, 2.0, 0.0, 0.0, 6.0)
     wait_for(lambda: base.factors and base.left_arm_factors()[-1] < 1.0 and base.command != (0.0, 0.0, 0.0))
     base.process.send_signal(signal.SIGTERM)
     assert base.process.wait(timeout=10.0) == 0
     wait_for(lambda: base.command == (0.0, 0.0, 0.0) and base.left_arm_factors()[-1] == 1.0)
+    assert base.events == ["stop"]
+    assert base.left_arm_factors()[-2] == 0.0
+
+
+def test_a_restart_after_a_crash_stops_the_arms(base):
+    send(base, 2.0, 0.0, 0.0, 6.0)
+    wait_for(lambda: base.command != (0.0, 0.0, 0.0))
+    base.process.kill()                   # the arms' controllers run on
+    base.process.wait(timeout=10.0)
+    assert base.events == []
+    start_controller(base)
+    wait_for(lambda: base.events == ["stop"], timeout=20.0)
+    wait_for(lambda: base.factors and base.left_arm_factors()[-1] == 1.0)
 
 
 def test_rejects_other_joints(base):

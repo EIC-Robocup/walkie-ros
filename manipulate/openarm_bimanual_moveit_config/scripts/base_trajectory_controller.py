@@ -20,7 +20,9 @@ The real lift ignores it.
 
 Failures stop everything: a base that does not catch up within stall_time, no fresh pose for pose_timeout, or a goal
 missed after settle_time aborts the goal, and "stop" on /trajectory_execution_event makes move_group stop the arms
-and the lift (it does not stop them when only one controller aborts). A newer goal replaces the running one.
+and the lift (it does not stop them when only one controller aborts). The same happens when this node shuts down
+during a motion, and when it starts: a run that crashed may have left the arms moving on their own. A newer goal
+replaces the running one.
 """
 import bisect
 import math
@@ -45,6 +47,7 @@ from tf2_ros import Buffer, TransformException, TransformListener
 JOINTS = ["virtual_joint/x", "virtual_joint/y", "virtual_joint/theta"]
 PERIOD = 0.02          # s, control period
 STOP_HOLD = 0.5        # s the arms stay paused after a failure: time for move_group to cancel them
+MOVE_GROUP_WAIT = 2.0  # s to look for a running move_group at startup
 FACTOR_STEP = 0.02     # smaller changes of the speed factor are not published
 
 
@@ -119,7 +122,7 @@ class BaseTrajectoryController(Node):
         self._factor_pubs = [self.create_publisher(SpeedScalingFactor, f"/{c}/speed_scaling_input", latched)
                              for c in controllers if c]
         self._factor = None
-        self._set_factor(1.0)          # a previous run may have died while the arms were paused
+        self._stop_leftovers()
         self._running = threading.Lock()      # held by the goal that drives the base
         self._newest = None                   # goal that may drive the base; older ones give up
         self._closing = False
@@ -128,6 +131,16 @@ class BaseTrajectoryController(Node):
                      cancel_callback=lambda _g: CancelResponse.ACCEPT,
                      callback_group=ReentrantCallbackGroup())
         self.get_logger().info(f"base_controller: virtual_joint/{{x,y,theta}} in {self._map_frame} -> /cmd_vel")
+
+    def _stop_leftovers(self):
+        """Stops a motion that a crashed run left without its base, then lets the arms run at normal speed."""
+        self._set_factor(0.0)
+        end = time.monotonic() + MOVE_GROUP_WAIT
+        while self._stop_pub.get_subscription_count() == 0 and time.monotonic() < end:
+            time.sleep(0.05)
+        self._stop_pub.publish(String(data="stop"))
+        time.sleep(STOP_HOLD)
+        self._set_factor(1.0)
 
     # ---- inputs and outputs ----
 
@@ -231,7 +244,7 @@ class BaseTrajectoryController(Node):
             if self._newest is not goal_handle:
                 return None, "replaced by a newer goal"
             if self._closing or not rclpy.ok():
-                return None, "shut down"
+                return Result.PATH_TOLERANCE_VIOLATED, "shutting down"
             now = clock.now()
             dt = max(0.0, (now - last).nanoseconds * 1e-9)
             last = now
@@ -295,7 +308,7 @@ class BaseTrajectoryController(Node):
         return factor
 
     def close(self):
-        """Stops the base and lets the arms run at normal speed again."""
+        """Stops a running motion, arms included, and lets the arms run at normal speed again."""
         self._closing = True
         if self._running.acquire(timeout=3.0):
             self._running.release()
