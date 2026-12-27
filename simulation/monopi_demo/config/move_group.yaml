@@ -1,19 +1,4 @@
 # Merged into move_group's parameters by monopi_demo.launch.py (moveit_hybrid.launch.py move_group_params).
-# Makes group whole_body executable from RViz: MoveIt sends the planar virtual_joint as the joint
-# variables virtual_joint/x|y|theta to base_trajectory_controller.py, which drives the base on /cmd_vel.
-trajectory_execution:
-  control_multi_dof_joint_variables: true
-moveit_simple_controller_manager:
-  controller_names:
-    - base_controller
-  base_controller:
-    type: FollowJointTrajectory
-    joints:
-      - virtual_joint/x
-      - virtual_joint/y
-      - virtual_joint/theta
-    action_ns: follow_joint_trajectory
-    default: true
 
 # Head camera octomap. ground_filter.py removes the floor and the robot from the cloud and adds points inside the
 # robot model, with which MoveIt's own robot filter erases old voxels on the robot (its header explains how).

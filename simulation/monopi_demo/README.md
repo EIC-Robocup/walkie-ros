@@ -183,9 +183,8 @@ MoveIt only knows obstacles the head camera has seen, and ignores anything withi
 | `launch/monopi_demo.launch.py` | Starts the simulation, localization from ground truth, MoveIt with MonoPi, and RViz |
 | `walkie_monopi_demo/real_meshes.py` | Writes a copy of `walkie.xml` with the real robot's meshes (`real_meshes:=true`) |
 | `scripts/hand_teleop.py` | The markers. Goals come from the DLS IK of package `walkie_ik` (`manipulate/monopi/walkie_ik`): null-space DLS, then two plainer solvers if it stops short (`cascade.py`) |
-| `scripts/base_trajectory_controller.py` | Drives the base along `whole_body` trajectories on `/cmd_vel` |
 | `scripts/ground_filter.py` | Removes the floor and the robot from the camera cloud before MoveIt's octomap |
-| `config/move_group.yaml` | MoveIt parameters of the demo: base controller, base speed limits, octomap |
+| `config/move_group.yaml` | MoveIt parameters of the demo: base speed limits, octomap |
 | `worlds/table_box/` | The table and box (a [named world](../../docs/guides/simulation-mujoco.md#add-a-named-world)) |
 | `test/check_hand_teleop.py` | Drags the markers of a freshly started demo (it assumes the start pose) and checks the result: `pixi run python simulation/monopi_demo/test/check_hand_teleop.py` |
 

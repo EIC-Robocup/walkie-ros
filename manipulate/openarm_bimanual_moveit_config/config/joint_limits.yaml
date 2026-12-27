@@ -171,9 +171,10 @@ joint_limits:
     # its own ramp, so the two must agree or the lift drifts off the planned path.
     max_acceleration: 0.2
     max_deceleration: -0.2
-  # Base of the whole_body group (planar virtual joint, only with map_frame). The trajectory is
+  # Base of the whole_body* groups (planar virtual joint, only with map_frame). The trajectory is
   # time-parameterized with these, then scaled by the request's scaling factors;
-  # whole_body_executor.py drives the base through cmd_vel.
+  # base_trajectory_controller.py drives the base through cmd_vel. Where the plan is faster than
+  # that node's max_speed / max_omega, it slows the whole trajectory down.
   virtual_joint/x:
     has_velocity_limits: true
     max_velocity: 0.4

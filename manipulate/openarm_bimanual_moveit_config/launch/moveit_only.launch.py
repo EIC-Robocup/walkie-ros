@@ -13,7 +13,8 @@
 # limitations under the License.
 #
 # Standalone MoveIt (move_group + RViz, and hybrid planning with hybrid_planning:=true;
-# with a map frame also whole_body_executor for plans of the whole_body group).
+# with a map frame also base_trajectory_controller, which drives the base part of
+# whole_body* plans, and whole_body_executor).
 # Assumes bringup is already running (robot_state_publisher, ros2_control_node,
 # controllers; for map_frame:=map also the map -> base_footprint TF, e.g. Nav2).
 
@@ -63,6 +64,22 @@ def _without_sensors(params):
     for name in params.pop("sensors", None) or []:
         params.pop(name, None)
     return params
+
+
+def _add_base_controller(params):
+    """Makes the whole_body* groups executable: MoveIt sends the planar virtual joint as the
+    joints virtual_joint/x|y|theta to base_trajectory_controller.py."""
+    params["trajectory_execution"] = dict(params["trajectory_execution"],
+                                          control_multi_dof_joint_variables=True)
+    manager = dict(params["moveit_simple_controller_manager"])
+    manager["controller_names"] = manager["controller_names"] + ["base_controller"]
+    manager["base_controller"] = {
+        "type": "FollowJointTrajectory",
+        "joints": ["virtual_joint/x", "virtual_joint/y", "virtual_joint/theta"],
+        "action_ns": "follow_joint_trajectory",
+        "default": True,
+    }
+    params["moveit_simple_controller_manager"] = manager
 
 
 def _make_nodes(context: LaunchContext, hardware_type_lc,
@@ -153,6 +170,8 @@ def _make_nodes(context: LaunchContext, hardware_type_lc,
             moveit_params[_k].update(_v)
         else:
             moveit_params[_k] = _v
+    if map_frame:
+        _add_base_controller(moveit_params)
 
     move_group = Node(
         package="moveit_ros_move_group",
@@ -176,8 +195,20 @@ def _make_nodes(context: LaunchContext, hardware_type_lc,
 
     nodes = [move_group, rviz]
     if map_frame:
-        # Runs plans of the SRDF group whole_body (base + lift + arms): move_group has no
-        # controller for the planar virtual joint.
+        # The base part of whole_body* trajectories (base_controller of move_group) -> /cmd_vel.
+        # Slower on the real robot: these commands do not pass Nav2's collision monitor.
+        base_params = {"map_frame": map_frame, "use_sim_time": use_sim_time}
+        if hardware_type == "real_robot":
+            base_params.update({"max_speed": 0.2, "max_omega": 0.4, "max_accel": 0.3, "max_alpha": 0.6})
+        nodes.append(Node(
+            package="openarm_bimanual_moveit_config",
+            executable="base_trajectory_controller.py",
+            parameters=[base_params],
+            output="screen",
+            respawn=True,
+            respawn_delay=1.0,
+        ))
+        # Alternative to move_group's execution: runs a whole trajectory itself, streaming the joints.
         nodes.append(Node(
             package="openarm_bimanual_moveit_config",
             executable="whole_body_executor.py",

@@ -1,0 +1,324 @@
+#!/usr/bin/env python3
+"""
+Base controller for MoveIt's whole_body* groups, started by moveit_only.launch.py with a map frame.
+
+MoveIt has no controller for the planar virtual_joint (map -> base_footprint). With
+trajectory_execution.control_multi_dof_joint_variables: true it sends the base part of a trajectory as joints
+virtual_joint/x, virtual_joint/y, virtual_joint/theta to the FollowJointTrajectory action
+/base_controller/follow_joint_trajectory served here. The arm and lift parts go to their own ros2_control
+controllers at the same time, as usual.
+
+Tracking: reference pose (linear interpolation of the trajectory) plus a feed-forward velocity and a proportional
+correction on the TF pose map -> base_footprint, rotated into the base frame and published as TwistStamped on
+/cmd_vel (twist_mux input; not checked by Nav2's collision monitor).
+
+Staying together: the arms do not wait for the base by themselves. The trajectory clock here slows down while the
+base is behind its reference (position error from slow_error to stop_error, heading error from slow_error_theta to
+stop_error_theta) and where the plan is faster than the base may drive. The same factor goes to every controller in
+scaled_controllers as /<controller>/speed_scaling_input (1: planned speed, 0: hold), so all parts stay on one path.
+The real lift ignores it.
+
+Failures stop everything: a base that does not catch up within stall_time, no fresh pose for pose_timeout, or a goal
+missed after settle_time aborts the goal, and "stop" on /trajectory_execution_event makes move_group stop the arms
+and the lift (it does not stop them when only one controller aborts). A newer goal replaces the running one.
+"""
+import bisect
+import math
+import signal
+import threading
+import time
+
+import rclpy
+from control_msgs.action import FollowJointTrajectory
+from control_msgs.msg import SpeedScalingFactor
+from geometry_msgs.msg import TwistStamped
+from rclpy.action import ActionServer, CancelResponse, GoalResponse
+from rclpy.callback_groups import ReentrantCallbackGroup
+from rclpy.executors import MultiThreadedExecutor
+from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+from rclpy.signals import SignalHandlerOptions
+from rclpy.time import Time
+from std_msgs.msg import String
+from tf2_ros import Buffer, TransformException, TransformListener
+
+JOINTS = ["virtual_joint/x", "virtual_joint/y", "virtual_joint/theta"]
+PERIOD = 0.02          # s, control period
+STOP_HOLD = 0.5        # s the arms stay paused after a failure: time for move_group to cancel them
+FACTOR_STEP = 0.02     # smaller changes of the speed factor are not published
+
+
+def _wrap(a):
+    return math.atan2(math.sin(a), math.cos(a))
+
+
+def _yaw(q):
+    return math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+
+
+def _ramp(error, slow, stop):
+    """1 up to `slow`, 0 from `stop`, linear in between."""
+    return min(1.0, max(0.0, (stop - error) / (stop - slow)))
+
+
+class BaseTrajectory:
+    """The base part of a trajectory, interpolated linearly. Joints missing from it stay at `start`."""
+
+    def __init__(self, traj, start):
+        index = {name: i for i, name in enumerate(traj.joint_names)}
+        self.times = [p.time_from_start.sec + p.time_from_start.nanosec * 1e-9 for p in traj.points]
+        self.points = [[p.positions[index[j]] if j in index else start[k] for k, j in enumerate(JOINTS)]
+                       for p in traj.points]
+        for previous, point in zip(self.points, self.points[1:]):
+            point[2] = previous[2] + _wrap(point[2] - previous[2])
+        self.duration = self.times[-1]
+
+    def pose(self, t):
+        if t <= self.times[0]:
+            return self.points[0]
+        if t >= self.duration:
+            return self.points[-1]
+        hi = bisect.bisect_left(self.times, t)
+        a = (t - self.times[hi - 1]) / max(self.times[hi] - self.times[hi - 1], 1e-9)
+        return [x0 + a * (x1 - x0) for x0, x1 in zip(self.points[hi - 1], self.points[hi])]
+
+    def velocity(self, t, h=0.05):
+        """At planned speed; zero at the end."""
+        if t >= self.duration:
+            return [0.0, 0.0, 0.0]
+        return [(a - b) / (2 * h) for a, b in zip(self.pose(t + h), self.pose(t - h))]
+
+
+class BaseTrajectoryController(Node):
+    def __init__(self):
+        super().__init__("base_trajectory_controller")
+        p = lambda name, default: self.declare_parameter(name, default).value  # noqa: E731
+        self._map_frame = p("map_frame", "map")
+        self._base_frame = p("base_frame", "base_footprint")
+        self._kp_xy, self._kp_theta = p("kp_xy", 1.5), p("kp_theta", 1.5)
+        self._max_speed, self._max_omega = p("max_speed", 0.5), p("max_omega", 1.0)
+        self._slow_xy, self._stop_xy = p("slow_error", 0.05), p("stop_error", 0.15)                       # m
+        self._slow_theta, self._stop_theta = p("slow_error_theta", 0.1), p("stop_error_theta", 0.3)       # rad
+        self._goal_tol_xy, self._goal_tol_theta = p("goal_tolerance_xy", 0.03), p("goal_tolerance_theta", 0.05)
+        self._settle_time = p("settle_time", 3.0)
+        self._stall_time = p("stall_time", 3.0)
+        self._max_tf_age = p("max_tf_age", 0.5)        # s; older poses count as missing (0: not checked)
+        self._pose_timeout = p("pose_timeout", 1.0)
+        # command slew limits (base frame): no velocity steps, also not when stopping
+        self._max_accel, self._max_alpha = p("max_accel", 0.6), p("max_alpha", 1.2)
+        self._cmd = [0.0, 0.0, 0.0]
+        self._last_t = None
+        self._tf = Buffer()
+        TransformListener(self._tf, self)
+        self._pub = self.create_publisher(TwistStamped, p("cmd_vel_topic", "/cmd_vel"), 10)
+        self._stop_pub = self.create_publisher(String, "/trajectory_execution_event", 10)
+        latched = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
+                             durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        controllers = p("scaled_controllers",
+                        ["left_joint_trajectory_controller", "right_joint_trajectory_controller", "lift_controller"])
+        self._factor_pubs = [self.create_publisher(SpeedScalingFactor, f"/{c}/speed_scaling_input", latched)
+                             for c in controllers if c]
+        self._factor = None
+        self._set_factor(1.0)          # a previous run may have died while the arms were paused
+        self._running = threading.Lock()      # held by the goal that drives the base
+        self._newest = None                   # goal that may drive the base; older ones give up
+        self._closing = False
+        ActionServer(self, FollowJointTrajectory, "/base_controller/follow_joint_trajectory",
+                     execute_callback=self._execute, goal_callback=self._on_goal,
+                     cancel_callback=lambda _g: CancelResponse.ACCEPT,
+                     callback_group=ReentrantCallbackGroup())
+        self.get_logger().info(f"base_controller: virtual_joint/{{x,y,theta}} in {self._map_frame} -> /cmd_vel")
+
+    # ---- inputs and outputs ----
+
+    def _on_goal(self, goal):
+        names, points = list(goal.trajectory.joint_names), goal.trajectory.points
+        if not names or not set(names) <= set(JOINTS) or not points \
+                or any(len(p.positions) != len(names) for p in points):
+            self.get_logger().error(f"rejecting goal with joints {names} and {len(points)} points")
+            return GoalResponse.REJECT
+        return GoalResponse.ACCEPT
+
+    def _pose(self):
+        """[x, y, yaw] of the base in the map frame, or None without a fresh one."""
+        try:
+            tf = self._tf.lookup_transform(self._map_frame, self._base_frame, Time())
+        except TransformException:
+            return None
+        age = (self.get_clock().now() - Time.from_msg(tf.header.stamp)).nanoseconds * 1e-9
+        if 0.0 < self._max_tf_age < age:
+            return None
+        return [tf.transform.translation.x, tf.transform.translation.y, _yaw(tf.transform.rotation)]
+
+    def _set_factor(self, factor):
+        """Sends the speed factor to the arm and lift controllers; self._factor is the one they have."""
+        if factor == self._factor:
+            return
+        if self._factor is not None and 0.0 < factor < 1.0 and abs(factor - self._factor) < FACTOR_STEP:
+            return
+        self._factor = factor
+        for pub in self._factor_pubs:
+            pub.publish(SpeedScalingFactor(factor=factor))
+
+    def _publish(self, vx, vy, wz):
+        """Publishes the command with its change limited to max_accel / max_alpha per second."""
+        now = time.monotonic()
+        dt = PERIOD if self._last_t is None else min(max(now - self._last_t, 1e-3), 0.1)
+        self._last_t = now
+        limits = (self._max_accel * dt, self._max_accel * dt, self._max_alpha * dt)
+        self._cmd = [c + max(-l, min(l, t - c)) for c, t, l in zip(self._cmd, (vx, vy, wz), limits)]
+        self._send(*self._cmd)
+
+    def _send(self, vx, vy, wz):
+        msg = TwistStamped()
+        msg.header.stamp = self.get_clock().now().to_msg()
+        msg.header.frame_id = self._base_frame
+        msg.twist.linear.x, msg.twist.linear.y, msg.twist.angular.z = vx, vy, wz
+        self._pub.publish(msg)
+
+    def _ramp_down(self):
+        """Brings the command to zero within the slew limits (no instant stop)."""
+        for _ in range(200):
+            if max(abs(c) for c in self._cmd) < 1e-3:
+                break
+            self._publish(0.0, 0.0, 0.0)
+            time.sleep(PERIOD)
+        self._cmd = [0.0, 0.0, 0.0]
+        self._send(0.0, 0.0, 0.0)
+
+    # ---- action ----
+
+    def _execute(self, goal_handle):
+        self._newest = goal_handle
+        with self._running:
+            self._last_t = None
+            self._set_factor(1.0)
+            code, message = self._run(goal_handle)
+            failed = code not in (None, FollowJointTrajectory.Result.SUCCESSFUL)
+            if failed:
+                # The arms hold while the base brakes, and until move_group has cancelled them.
+                self._set_factor(0.0)
+                self._stop_pub.publish(String(data="stop"))
+            self._ramp_down()
+            if failed:
+                self.get_logger().error(f"{message}; base stopped")
+                time.sleep(STOP_HOLD)
+            self._set_factor(1.0)
+        result = FollowJointTrajectory.Result()
+        result.error_string = message
+        if code == FollowJointTrajectory.Result.SUCCESSFUL:
+            goal_handle.succeed()
+        elif goal_handle.is_cancel_requested:
+            goal_handle.canceled()
+        else:
+            if failed:
+                result.error_code = code
+            goal_handle.abort()
+        return result
+
+    def _run(self, goal_handle):
+        """Drives the base along the goal; returns (result code, message), code None if it was told to stop."""
+        Result = FollowJointTrajectory.Result
+        clock = self.get_clock()
+        trajectory = None
+        t = 0.0                    # trajectory clock
+        last = clock.now()
+        without_pose = stalled = settling = 0.0      # s
+        error_xy = error_theta = 0.0
+        while True:
+            if goal_handle.is_cancel_requested:
+                return None, "canceled"
+            if self._newest is not goal_handle:
+                return None, "replaced by a newer goal"
+            if self._closing or not rclpy.ok():
+                return None, "shut down"
+            now = clock.now()
+            dt = max(0.0, (now - last).nanoseconds * 1e-9)
+            last = now
+
+            pose = self._pose()
+            if pose is None:
+                # hold instead of driving on blind; continue if the pose comes back in time
+                self._set_factor(0.0)
+                self._publish(0.0, 0.0, 0.0)
+                without_pose += dt
+                if without_pose > self._pose_timeout:
+                    return Result.PATH_TOLERANCE_VIOLATED, (
+                        f"no fresh {self._map_frame} -> {self._base_frame} for {self._pose_timeout:.1f} s")
+                time.sleep(PERIOD)
+                continue
+            without_pose = 0.0
+            if trajectory is None:
+                trajectory = BaseTrajectory(goal_handle.request.trajectory, pose)
+
+            # The controllers ran at the factor they had during this period, so the clock advances with the same one.
+            t = min(trajectory.duration, t + dt * self._factor)
+            reference, planned = trajectory.pose(t), trajectory.velocity(t)
+            error_xy = math.hypot(reference[0] - pose[0], reference[1] - pose[1])
+            error_theta = abs(_wrap(reference[2] - pose[2]))
+            finished = t >= trajectory.duration
+            self._set_factor(1.0 if finished else self._allowed_factor(planned, error_xy, error_theta))
+
+            vx = planned[0] * self._factor + self._kp_xy * (reference[0] - pose[0])
+            vy = planned[1] * self._factor + self._kp_xy * (reference[1] - pose[1])
+            wz = planned[2] * self._factor + self._kp_theta * _wrap(reference[2] - pose[2])
+            speed = math.hypot(vx, vy)
+            if speed > self._max_speed:
+                vx, vy = vx * self._max_speed / speed, vy * self._max_speed / speed
+            wz = max(-self._max_omega, min(self._max_omega, wz))
+            c, s = math.cos(pose[2]), math.sin(pose[2])
+            self._publish(c * vx + s * vy, -s * vx + c * vy, wz)       # map -> base frame
+
+            if finished:
+                if error_xy < self._goal_tol_xy and error_theta < self._goal_tol_theta:
+                    return Result.SUCCESSFUL, ""
+                settling += dt
+                if settling > self._settle_time:
+                    return Result.GOAL_TOLERANCE_VIOLATED, (
+                        f"base {error_xy:.3f} m and {error_theta:.3f} rad from its goal after {self._settle_time:.1f} s")
+            stalled = stalled + dt if self._factor == 0.0 else 0.0
+            if stalled > self._stall_time:
+                return Result.PATH_TOLERANCE_VIOLATED, (
+                    f"base stuck {error_xy:.3f} m and {error_theta:.3f} rad behind its path for {self._stall_time:.1f} s")
+            time.sleep(PERIOD)
+
+    def _allowed_factor(self, planned, error_xy, error_theta):
+        """Speed factor for the planned base velocity and the tracking errors."""
+        factor = min(_ramp(error_xy, self._slow_xy, self._stop_xy),
+                     _ramp(error_theta, self._slow_theta, self._stop_theta))
+        # Below the speed limits, so that the correction can still catch up.
+        speed, omega = math.hypot(planned[0], planned[1]), abs(planned[2])
+        if speed > 0.0:
+            factor = min(factor, 0.8 * self._max_speed / speed)
+        if omega > 0.0:
+            factor = min(factor, 0.8 * self._max_omega / omega)
+        return factor
+
+    def close(self):
+        """Stops the base and lets the arms run at normal speed again."""
+        self._closing = True
+        if self._running.acquire(timeout=3.0):
+            self._running.release()
+        self._send(0.0, 0.0, 0.0)
+        self._set_factor(1.0)
+
+
+def main():
+    # Own signal handling: rclpy's would shut the context down before the base gets its zero command.
+    rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
+    stop = threading.Event()
+    for number in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(number, lambda *_: stop.set())
+    node = BaseTrajectoryController()
+    executor = MultiThreadedExecutor()
+    executor.add_node(node)
+    while not stop.is_set():
+        executor.spin_once(timeout_sec=0.2)
+    node.close()
+    executor.shutdown(timeout_sec=1.0)
+    node.destroy_node()
+    rclpy.try_shutdown()
+
+
+if __name__ == "__main__":
+    main()

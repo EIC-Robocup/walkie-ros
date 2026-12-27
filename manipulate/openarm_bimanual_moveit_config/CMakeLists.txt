@@ -22,6 +22,9 @@ if(BUILD_TESTING)
   # Checks that every link/joint named in the SRDF exists in the walkie URDF.
   ament_add_pytest_test(test_srdf_urdf_contract test/test_srdf_urdf_contract.py
     TIMEOUT 120)
+  # The base part of whole_body* trajectories, against a simulated base.
+  ament_add_pytest_test(test_base_trajectory_controller test/test_base_trajectory_controller.py
+    TIMEOUT 120)
 endif()
 
 ament_package()
@@ -36,6 +39,7 @@ endif()
 install(DIRECTORY config DESTINATION share/${PROJECT_NAME})
 # Started by moveit_only.launch.py hybrid_planning:=true.
 install(PROGRAMS scripts/hybrid_planning_relay.py DESTINATION lib/${PROJECT_NAME})
-# Started by moveit_only.launch.py with a map frame (whole_body group).
-install(PROGRAMS scripts/whole_body_executor.py DESTINATION lib/${PROJECT_NAME})
+# Started by moveit_only.launch.py with a map frame (whole_body* groups).
+install(PROGRAMS scripts/base_trajectory_controller.py scripts/whole_body_executor.py
+  DESTINATION lib/${PROJECT_NAME})
 install(FILES .setup_assistant DESTINATION share/${PROJECT_NAME})

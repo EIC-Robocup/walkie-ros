@@ -71,7 +71,7 @@ def _nodes(context):
                 get_package_share_directory("walkie_hybrid_planner"), "launch", "moveit_hybrid.launch.py")),
             launch_arguments={
                 "hardware_type": "real_robot",
-                "map_frame": frame,                  # planar base joint: group whole_body
+                "map_frame": frame,                  # planar base joint: groups whole_body*
                 "use_rviz": arg("use_rviz"),
                 "optimizer_device": arg("optimizer_device"),
                 "default_pipeline": arg("default_pipeline"),
@@ -80,9 +80,6 @@ def _nodes(context):
                 "move_group_params": _move_group_params(speed),
             }.items(),
         ),
-        # drives the base part of whole_body trajectories (/cmd_vel -> twist_mux)
-        Node(package="walkie_monopi_demo", executable="base_trajectory_controller.py", output="screen",
-             parameters=[{"map_frame": frame, "max_speed": 0.2, "max_omega": 0.4, "max_tf_age": 0.5}]),
         Node(package="walkie_monopi_demo", executable="hand_teleop.py", output="screen",
              parameters=[{"map_frame": frame, "arms": arms, "pipeline": arg("default_pipeline"),
                           "auto_unstick": False, "check_motors": arg("check_motors").lower() == "true"}]),

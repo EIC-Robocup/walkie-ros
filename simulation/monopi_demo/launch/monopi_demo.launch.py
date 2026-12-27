@@ -64,13 +64,10 @@ def generate_launch_description():
             # RViz starts on group right_arm_lift (has IK, has controllers) with MonoPi preselected
             "rviz_config": os.path.join(SHARE, "rviz", "monopi_demo.rviz"),
             "default_pipeline": LaunchConfiguration("default_pipeline"),
-            # base_controller for group whole_body (see base_trajectory_controller.py)
+            # octomap and base speed limits of this scene
             "move_group_params": os.path.join(SHARE, "config", "move_group.yaml"),
         }.items(),
     )
-    # drives the base part of whole_body trajectories
-    base_controller = Node(package="walkie_monopi_demo", executable="base_trajectory_controller.py",
-                           parameters=[{"use_sim_time": True}], output="screen")
     # hand and base markers; right-click -> Plan & Execute
     hand_teleop = Node(package="walkie_monopi_demo", executable="hand_teleop.py",
                        parameters=[{"use_sim_time": True, "pipeline": LaunchConfiguration("default_pipeline")}],
@@ -101,7 +98,6 @@ def generate_launch_description():
                               description="MuJoCo draws the robot with the real robot's meshes; false: low-poly, lighter to draw"),
         OpaqueFunction(function=_simulation),
         localization,
-        base_controller,
         ground_filter,
         TimerAction(period=5.0, actions=[head_tilt]),
         TimerAction(period=LaunchConfiguration("start_delay"),
