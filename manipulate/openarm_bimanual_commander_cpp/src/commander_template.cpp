@@ -1234,13 +1234,13 @@ public:
     // Plan to the group's current joint target. With use_monopi the request names pipeline monopi_pipeline_
     // (whose plugin falls back to OMPL by itself); the pipeline id is reset afterwards.
     // move_group rejects a path that hits something once it is timed, and another try often passes. Its error
-    // code is the same as for finding no path, so a goal gets more tries while the planning time lasts, and a
-    // whole_body* group at least two. An arm group without the base takes all of that time to fail once.
-    // No further try once `canceled` says that the goal was canceled.
+    // code is the same as for finding no path, so a goal gets more tries while the planning time lasts, and at
+    // least `min_tries`, a whole_body* group at least two. One try of an arm group without the base can take all
+    // of that time. No further try once `canceled` says that the goal was canceled.
     bool planJointGoal(std::shared_ptr<MoveGroupInterface> group, MoveGroupInterface::Plan & plan,
-                       const std::function<bool()> & canceled)
+                       const std::function<bool()> & canceled, int min_tries = 1)
     {
-        const int min_tries = movesBase(group->getName()) ? 2 : 1;
+        if (movesBase(group->getName())) min_tries = std::max(min_tries, 2);
         constexpr int kMaxTries = 10;      // a start in collision fails at once, every time
         const bool monopi = useMonoPi();
         const auto start = std::chrono::steady_clock::now();
@@ -1352,21 +1352,23 @@ public:
         return true;
     }
 
-    bool planToIkGoal(const IkGoal & goal, MoveGroupInterface::Plan & plan, const std::function<bool()> & canceled)
+    bool planToIkGoal(const IkGoal & goal, MoveGroupInterface::Plan & plan, const std::function<bool()> & canceled,
+                      int min_tries = 1)
     {
         if (movesBase(goal.group_name) ? !setWholeBodyTarget(goal.group, goal.joints)
                                        : !goal.group->setJointValueTarget(goal.joints))
             return false;
         // The joints are the solution for the hand's pose; 0.02 rad on each would leave the hand 2 cm off.
         goal.group->setGoalJointTolerance(1e-3);
-        return planJointGoal(goal.group, plan, canceled);
+        return planJointGoal(goal.group, plan, canceled, min_tries);
     }
 
     // Plan to poses that only the MonoPi goal IK can solve: a whole_body* group, or both hands.
     // A whole_body* group drives only where the arms and the lift cannot get there alone, or could not go on
     // from there by reach_margin. The IK would move the base a few centimetres for almost any pose, and every
-    // drive shifts the localization that the caller's map poses came from. Goals with less reach are the last
-    // resort, again without the base first.
+    // drive shifts the localization that the caller's map poses came from. For the same reason the plan without
+    // the base gets a second try as well: a path that brushed something once is no reason to drive. Goals with
+    // less reach are the last resort, again without the base first.
     bool planIkGoal(std::shared_ptr<MoveGroupInterface> group, const std::string & group_name,
                     const std::vector<std::string> & links,
                     const std::vector<geometry_msgs::msg::PoseStamped> & poses, MoveGroupInterface::Plan & plan,
@@ -1376,6 +1378,7 @@ public:
             const auto goal = monopiGoal(group, group_name, links, poses, 0.0);
             return goal && !canceled() && planToIkGoal(*goal, plan, canceled);
         }
+        constexpr int kMinTries = 2;
         const double margin = node_->get_parameter("reach_margin").as_double();
         const std::string arms = withoutBase(group_name);
         auto arms_group = getGroup(arms);
@@ -1387,7 +1390,7 @@ public:
             if (!goal) continue;
             if (goal->reach < margin) {
                 stretched.push_back(*goal);
-            } else if (planToIkGoal(*goal, plan, canceled)) {
+            } else if (planToIkGoal(*goal, plan, canceled, kMinTries)) {
                 RCLCPP_INFO(node_->get_logger(), "[%s] planned with %s", group_name.c_str(), name.c_str());
                 return true;
             }
@@ -1395,7 +1398,7 @@ public:
         }
         for (const auto & goal : stretched) {
             if (canceled()) return false;
-            if (!planToIkGoal(goal, plan, canceled)) continue;
+            if (!planToIkGoal(goal, plan, canceled, kMinTries)) continue;
             RCLCPP_WARN(node_->get_logger(), "[%s] planned with %s, but the hands can only go on for %.2f m",
                         group_name.c_str(), goal.group_name.c_str(), goal.reach);
             return true;
