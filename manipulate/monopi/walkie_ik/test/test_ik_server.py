@@ -179,7 +179,8 @@ def test_requests_that_wait_do_not_keep_a_goal_from_being_checked():
 
 
 def test_a_checked_goal_is_kept_when_the_collision_check_stops_answering(server, monkeypatch):
-    monkeypatch.setattr(ik_server, "REACH_SEARCH_TIME", 60.0)      # also on a busy computer
+    for limit in ("REACH_SEARCH_TIME", "CHECK_TIME"):      # also on a busy computer
+        monkeypatch.setattr(ik_server, limit, 60.0)
     # The closer base is blocked, the farther one is valid, and the next closer one gets no answer.
     server.contacts = [["table - base_link"], [], None]
     r = _solve(server, FAR, 0.15)
@@ -188,7 +189,8 @@ def test_a_checked_goal_is_kept_when_the_collision_check_stops_answering(server,
 
 
 def test_a_valid_goal_is_kept_when_the_next_check_gets_no_answer(server, monkeypatch):
-    monkeypatch.setattr(ik_server, "REACH_SEARCH_TIME", 60.0)
+    for limit in ("REACH_SEARCH_TIME", "CHECK_TIME"):      # also on a busy computer
+        monkeypatch.setattr(ik_server, limit, 60.0)
     goals = server._goals
 
     def farther_first(*args):
