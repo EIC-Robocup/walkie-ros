@@ -1,0 +1,10 @@
+# Move both hands to a pose at the same time. Each pose is of the hand's end-effector link, the one
+# go_to_pose uses for that arm.
+string group_name                      # both_arms, both_arms_lift or whole_body_both_arms
+geometry_msgs/PoseStamped left_pose    # an empty frame_id means base_footprint
+geometry_msgs/PoseStamped right_pose
+---
+bool success
+string status
+---
+# Feedback
