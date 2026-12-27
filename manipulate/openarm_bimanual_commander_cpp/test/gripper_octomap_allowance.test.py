@@ -2,8 +2,9 @@
 
 Each of them reads the whole AllowedCollisionMatrix from /get_planning_scene, changes its
 own entries and writes the whole matrix back through /apply_planning_scene. The
-commander's /get_planning_scene is remapped to a service of this test (SceneService),
-which passes every request on to move_group at once, but can hold one answer back. The
+commander's /get_planning_scene is remapped to a service of this test (HeldService in
+commander_harness.py), which passes every request on to move_group at once, but can hold
+one answer back. The
 commander then works on a matrix read before a later change landed, as when move_group
 answers late, and the test checks that the later change survives. Before it lets the
 answer go, each test checks that the later change reached the commander: it either
@@ -17,7 +18,6 @@ asserted: move_group and the commander can abort in the middleware during shutdo
 """
 import os
 import sys
-import threading
 import time
 import unittest
 
@@ -28,8 +28,6 @@ from moveit_msgs.srv import GetPlanningScene
 from my_robot_interfaces.srv import ToggleGripperCollision
 import pytest
 import rclpy
-from rclpy.callback_groups import ReentrantCallbackGroup
-from rclpy.executors import MultiThreadedExecutor
 from std_srvs.srv import SetBool
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -77,16 +75,6 @@ def commander_log(proc_output):
     return b''
 
 
-def wait_until(predicate, timeout):
-    """Return True once predicate() is true, or False after `timeout` seconds."""
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if predicate():
-            return True
-        time.sleep(0.02)
-    return False
-
-
 def grippers_allowed(acm):
     """The gripper links that may touch the octomap."""
     if OCTOMAP not in acm.entry_names:
@@ -105,81 +93,6 @@ def default_entry(acm, name):
     return acm.default_entry_values[acm.default_entry_names.index(name)]
 
 
-class SceneService:
-    """Answers the commander's remapped /get_planning_scene with move_group's answer.
-
-    Each request goes on to move_group when it arrives. After hold_next(), the answer to
-    the next request waits until release(), so the commander gets a matrix that was read
-    before whatever changed the scene meanwhile.
-    """
-
-    def __init__(self):
-        self.node = rclpy.create_node('gripper_octomap_allowance_stub')
-        group = ReentrantCallbackGroup()
-        self.upstream = self.node.create_client(
-            GetPlanningScene, '/get_planning_scene', callback_group=group)
-        self.node.create_service(
-            GetPlanningScene, STUB_SERVICE, self.on_request, callback_group=group)
-        self.lock = threading.Lock()
-        self.armed = False
-        self.gate = threading.Event()
-        self.held = 0
-        self.requests = 0
-        self.executor = MultiThreadedExecutor(num_threads=4)
-        self.executor.add_node(self.node)
-        threading.Thread(target=self.executor.spin, daemon=True).start()
-
-    def close(self):
-        self.release()
-        self.executor.shutdown()
-        self.node.destroy_node()
-
-    def hold_next(self):
-        with self.lock:
-            self.armed = True
-            self.gate = threading.Event()
-            self.held = 0
-
-    def release(self):
-        with self.lock:
-            self.armed = False
-            self.gate.set()
-
-    def counts(self):
-        with self.lock:
-            return self.held, self.requests
-
-    def wait_held(self, timeout=10.0):
-        """Wait until move_group has answered the request after hold_next(), and the
-        answer is held."""
-        return wait_until(lambda: self.counts()[0] > 0, timeout)
-
-    def on_request(self, request, response):
-        with self.lock:
-            self.requests += 1
-            gate = None
-            if self.armed:
-                self.armed = False
-                gate = self.gate
-        answer = self.forward(request, response)
-        if gate is not None:
-            # Counted only once move_group has answered, so the held matrix was read
-            # before anything the test does after wait_held().
-            with self.lock:
-                self.held += 1
-            gate.wait(10.0)
-        return answer
-
-    def forward(self, request, response):
-        if self.upstream.wait_for_service(timeout_sec=5.0):
-            future = self.upstream.call_async(request)
-            answered = threading.Event()
-            future.add_done_callback(lambda _: answered.set())
-            if answered.wait(10.0):
-                return future.result()
-        return response
-
-
 @pytest.mark.launch_test
 def generate_test_description():
     return LaunchDescription(
@@ -193,7 +106,7 @@ class TestGripperOctomapAllowance(unittest.TestCase):
     def setUpClass(cls):
         rclpy.init()
         # Before the commander starts, so its remapped client finds the service.
-        cls.scene = SceneService()
+        cls.scene = harness.HeldService(GetPlanningScene, '/get_planning_scene', STUB_SERVICE)
         cls.client = harness.CommanderClient('gripper_octomap_allowance_test')
         node = cls.client.node
         cls.get_scene = node.create_client(GetPlanningScene, '/get_planning_scene')
@@ -241,7 +154,7 @@ class TestGripperOctomapAllowance(unittest.TestCase):
         """Check that `writer` reached the commander during the hold: it waits for the held
         edit, or, if it does not wait, `finished()` turns true while the answer is held."""
         self.assertTrue(
-            wait_until(lambda: finished() or self.waits_since(proc_output, start) > 0, HOLD_S),
+            harness.wait_until(lambda: finished() or self.waits_since(proc_output, start) > 0, HOLD_S),
             f'{writer} neither waited for the held edit nor finished during the hold')
 
     def set_allowance(self, proc_output, allow):
@@ -341,16 +254,17 @@ class TestGripperOctomapAllowance(unittest.TestCase):
         self.client.set_parameter(PARAMETER, True)
         self.assertTrue(self.scene.wait_held(), 'The enable never read the scene')
         # The apply runs in one executor thread, and a toggle waits for it in each of the
-        # others. One at a time: a service queues 10 requests and drops the rest of a burst.
+        # others. In batches: a service queues 10 requests and drops the rest of a burst.
         # Turning the octomap on while it is on changes nothing.
         toggles = []
         deadline = time.monotonic() + HOLD_S
-        for waiting in range(1, EXECUTOR_THREADS):
-            toggles.append(self.toggle(True))
+        while len(toggles) < EXECUTOR_THREADS - 1:
+            batch = min(8, EXECUTOR_THREADS - 1 - len(toggles))
+            toggles += [self.toggle(True) for _ in range(batch)]
             self.assertTrue(
-                wait_until(lambda: self.waits_since(proc_output, start) >= waiting,
-                           deadline - time.monotonic()),
-                f'{self.waits_since(proc_output, start)} of {waiting} toggles waited for '
+                harness.wait_until(lambda: self.waits_since(proc_output, start) >= len(toggles),
+                                   deadline - time.monotonic()),
+                f'{self.waits_since(proc_output, start)} of {len(toggles)} toggles waited for '
                 'the apply')
         # No thread is left for these.
         toggles += [self.toggle(True) for _ in range(3)]

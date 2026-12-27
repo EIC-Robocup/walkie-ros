@@ -18,6 +18,7 @@ from my_robot_interfaces.srv import GetEEPose, GetJointStates
 from rcl_interfaces.srv import SetParameters
 import rclpy
 from rclpy.action import ActionClient
+from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.parameter import Parameter
 from std_srvs.srv import Trigger
@@ -47,7 +48,11 @@ def bringup(map_frame='none', commander_remappings=()):
     map_frame: 'map' for the whole_body* groups, 'none' to plan in the robot frame.
     commander_remappings: (from, to) name pairs for the commander alone, for example to
     put a test's stub between the commander and a move_group service.
+
+    Everything runs in a ROS domain of its own. In the shell's domain, a robot or simulation
+    would obey the commands of this move_group.
     """
+    os.environ['ROS_DOMAIN_ID'] = str(80 + os.getpid() % 15)
     moveit_config = (
         MoveItConfigsBuilder('openarm', package_name='openarm_bimanual_moveit_config')
         .robot_description(file_path='config/openarm_bimanual.urdf.xacro')
@@ -64,6 +69,75 @@ def bringup(map_frame='none', commander_remappings=()):
         # Scoped, so that move_group keeps its names.
         GroupAction([SetRemap(src=a, dst=b) for a, b in commander_remappings] + [commander]),
     ]
+
+
+def wait_until(predicate, timeout):
+    """Return True once predicate() is true, or False after `timeout` seconds."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.02)
+    return False
+
+
+class HeldService:
+    """Service `name`, which answers with the answer of the service `upstream`.
+
+    Each request goes on when it arrives. After hold_next(), the answer to the next request
+    (that `matches`) waits until release(). The caller then works with an answer from before
+    whatever the test does meanwhile.
+    """
+
+    def __init__(self, service_type, upstream, name):
+        self.node = rclpy.create_node('held_service')
+        group = ReentrantCallbackGroup()
+        self.upstream = self.node.create_client(service_type, upstream, callback_group=group)
+        self.node.create_service(service_type, name, self.on_request, callback_group=group)
+        self.lock = threading.Lock()
+        self.gate = None                 # for the next request that matches, set by hold_next()
+        self.matches = None
+        self.holding = threading.Event()
+        self.released = threading.Event()
+        self.executor = MultiThreadedExecutor(num_threads=4)
+        self.executor.add_node(self.node)
+        threading.Thread(target=self.executor.spin, daemon=True).start()
+
+    def close(self):
+        self.release()
+        self.executor.shutdown()
+        self.node.destroy_node()
+
+    def hold_next(self, matches=lambda request: True):
+        with self.lock:
+            self.holding.clear()
+            self.matches = matches
+            self.gate = self.released = threading.Event()
+
+    def release(self):
+        with self.lock:
+            self.gate = None
+            self.released.set()
+
+    def wait_held(self, timeout=10.0):
+        """Wait until the answer to the request after hold_next() is there, and held."""
+        return self.holding.wait(timeout)
+
+    def on_request(self, request, response):
+        with self.lock:
+            gate = None
+            if self.gate is not None and self.matches(request):
+                gate, self.gate = self.gate, None
+        if self.upstream.wait_for_service(timeout_sec=5.0):
+            future = self.upstream.call_async(request)
+            answered = threading.Event()
+            future.add_done_callback(lambda _: answered.set())
+            if answered.wait(10.0):
+                response = future.result()
+        if gate is not None:
+            self.holding.set()
+            gate.wait(10.0)
+        return response
 
 
 class CommanderClient:

@@ -106,7 +106,7 @@ if(BUILD_TESTING)
   add_ros_test(test/collision_toggles.test.py TIMEOUT 300)
   add_ros_test(test/gripper_octomap_allowance.test.py TIMEOUT 300)
   add_ros_test(test/whole_body.test.py TIMEOUT 300)
-  # ros_testing gives each test its own ROS_DOMAIN_ID only when none is set. In one domain, their robots mix.
+  # One at a time: each runs its own move_group, and the tests wait for its answers with deadlines.
   set_tests_properties(
     test_collision_toggles.test.py test_gripper_octomap_allowance.test.py test_whole_body.test.py
     PROPERTIES RESOURCE_LOCK bimanual_commander)

@@ -11,20 +11,24 @@ import sys
 import time
 import unittest
 
+from action_msgs.msg import GoalStatus
 from geometry_msgs.msg import Pose, PoseStamped
 from launch import LaunchDescription
 import launch_testing
 from moveit_msgs.msg import CollisionObject, PlanningScene
-from moveit_msgs.srv import ApplyPlanningScene
+from moveit_msgs.srv import ApplyPlanningScene, GetStateValidity
 from my_robot_interfaces.action import GoToBimanualPose, GoToHome, GoToPose, SetJointPosition
 import pytest
 import rclpy
 from shape_msgs.msg import SolidPrimitive
 from std_srvs.srv import Trigger
+from walkie_hybrid_planner.srv import SolveIK
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import commander_harness as harness  # noqa: E402
 
+# The commander and the goal IK ask for their checks here, so that a test can hold one back.
+VALIDITY_STUB = '/whole_body_test/check_state_validity'
 BASE = ('virtual_joint/x', 'virtual_joint/y', 'virtual_joint/theta')
 # Out of reach from the map origin, where every test starts: the base has to drive.
 FAR = (1.75, 0.15, 1.05)
@@ -37,7 +41,9 @@ WALL_X = 1.6
 @pytest.mark.launch_test
 def generate_test_description():
     return LaunchDescription(
-        harness.bringup(map_frame='map') + [launch_testing.actions.ReadyToTest()])
+        harness.bringup(
+            map_frame='map', commander_remappings=[('/check_state_validity', VALIDITY_STUB)])
+        + [launch_testing.actions.ReadyToTest()])
 
 
 def forward(position, frame='map'):
@@ -62,13 +68,17 @@ class TestWholeBody(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         rclpy.init()
+        cls.validity = harness.HeldService(GetStateValidity, '/check_state_validity', VALIDITY_STUB)
         cls.client = harness.CommanderClient('whole_body_test')
         cls.apply_scene = cls.client.node.create_client(ApplyPlanningScene, '/apply_planning_scene')
         cls.client.wait_ready()
+        goal_ik = cls.client.node.create_client(SolveIK, '/monopi_ik/solve')
+        assert goal_ik.wait_for_service(timeout_sec=60.0), 'The goal IK did not start'
 
     @classmethod
     def tearDownClass(cls):
         cls.client.close()
+        cls.validity.close()
         rclpy.try_shutdown()
 
     def setUp(self):
@@ -86,6 +96,11 @@ class TestWholeBody(unittest.TestCase):
         before = self.base()
         time.sleep(1.0)
         self.assertLess(math.dist(before, self.base()), 0.01, 'The base still moves')
+
+    def assert_canceled(self, handle):
+        outcome = self.client.wait(handle.get_result_async(), 30.0)
+        self.assertEqual(outcome.status, GoalStatus.STATUS_CANCELED, outcome.result.status)
+        self.assertFalse(outcome.result.success)
 
     def wait_until_driving(self):
         deadline = time.monotonic() + 60.0
@@ -154,10 +169,24 @@ class TestWholeBody(unittest.TestCase):
         self.assertTrue(handle.accepted)
         self.wait_until_driving()
         self.client.wait(handle.cancel_goal_async(), 10.0)
-        result = self.client.wait(handle.get_result_async(), 30.0).result
-        self.assertFalse(result.success)
+        self.assert_canceled(handle)
         self.assert_base_stands()
         self.assertGreater(math.dist(self.client.hand('left'), FAR), HAND_TOLERANCE)
+
+    def test_a_cancel_between_planning_and_moving_keeps_the_robot_where_it_is(self):
+        self.addCleanup(self.validity.release)
+        # The goal IK uses this service too, before planning. Only the path check, which comes after
+        # planning, names the frame of the base.
+        self.validity.hold_next(
+            lambda request: request.robot_state.multi_dof_joint_state.header.frame_id != '')
+        handle = self.client.send(self.client.go_to_pose, far_goal())
+        self.assertTrue(handle.accepted)
+        self.assertTrue(self.validity.wait_held(60.0), 'The commander did not check the path')
+        self.client.wait(handle.cancel_goal_async(), 10.0)
+        self.validity.release()
+        self.assert_canceled(handle)
+        self.assert_base_stands()
+        self.assertLess(math.hypot(*self.base()[:2]), 0.01)
 
     def test_goals_the_groups_cannot_take_are_rejected(self):
         for goal in (far_goal(group_name='whole_body_both_arms'), far_goal(cartesian_path=True)):

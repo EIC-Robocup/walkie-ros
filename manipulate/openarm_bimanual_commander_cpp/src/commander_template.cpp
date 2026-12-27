@@ -756,27 +756,32 @@ public:
             response->message = "Set 'execute_plan_group' param to the target group name first";
             return;
         }
-        auto it = stored_plans_.find(group_name);
-        if (it == stored_plans_.end()) {
-            response->success = false;
-            response->message = "No stored plan for group '" + group_name +
-                                 "' — send a goal with plan_only=true first";
-            return;
-        }
         auto group = getGroup(group_name);
         if (!group) {
             response->success = false;
             response->message = "Invalid group: " + group_name;
             return;
         }
-        auto err = executePlan(group, it->second.trajectory);
+        // Taken out of the map while it runs: a goal thread may store a newer plan meanwhile.
+        std::unique_lock<std::mutex> lock(stored_plans_mtx_);
+        auto stored = stored_plans_.extract(group_name);
+        lock.unlock();
+        if (stored.empty()) {
+            response->success = false;
+            response->message = "No stored plan for group '" + group_name +
+                                 "' — send a goal with plan_only=true first";
+            return;
+        }
+        auto err = executePlan(group, stored.mapped().trajectory);
         if (err == moveit::core::MoveItErrorCode::SUCCESS) {
             flushPendingGraspRemovals();
-            stored_plans_.erase(it);
             response->success = true;
             response->message = "Executed stored plan for " + group_name;
             RCLCPP_INFO(node_->get_logger(), "Executed stored plan for %s", group_name.c_str());
         } else {
+            lock.lock();
+            stored_plans_.insert(std::move(stored));   // unless a newer plan is there
+            lock.unlock();
             response->success = false;
             response->message = "Execution failed for " + group_name +
                                  " (plan still stored — call again to retry)";
@@ -1285,7 +1290,8 @@ public:
             RCLCPP_ERROR(node_->get_logger(), "[%s] no base pose: %s", group->getName().c_str(), ex.what());
             return false;
         }
-        // MoveIt bounds the heading to [-pi, pi]; the planners turn the short way from there.
+        // MoveIt bounds the heading to [-pi, pi]. The planners turn the short way from there, and the
+        // response adapter UnwrapBaseHeading (openarm_bimanual_moveit_config) keeps it so in the timed path.
         goal.at(base[2]) = std::remainder(goal.at(base[2]), 2.0 * M_PI);
         // The base may only plan inside this box. Around the drive, it keeps the random sampling of the
         // fallback planner to the part of the room that matters.
@@ -1315,6 +1321,8 @@ public:
         if (!monopiGoal(group, group_name, links, poses, goal)) return false;
         if (movesBase(group_name) ? !setWholeBodyTarget(group, goal) : !group->setJointValueTarget(goal))
             return false;
+        // The joints are the solution for the hand's pose; 0.02 rad on each would leave the hand 2 cm off.
+        group->setGoalJointTolerance(1e-3);
         return planJointGoal(group, plan);
     }
 
@@ -1371,20 +1379,23 @@ public:
         return std::nullopt;
     }
 
-    // Execute a planned trajectory. While one drives the base, check the rest of it every 0.2 s and stop when
-    // something is in the way: move_group does not, and the base commands do not pass Nav2's collision monitor.
+    // Execute a planned trajectory, until `canceled` says that its goal was canceled. While one drives the
+    // base, check the rest of it every 0.2 s and stop when something is in the way: move_group does not, and
+    // the base commands do not pass Nav2's collision monitor.
     moveit::core::MoveItErrorCode executePlan(std::shared_ptr<MoveGroupInterface> group,
-                                              const moveit_msgs::msg::RobotTrajectory & trajectory)
+                                              const moveit_msgs::msg::RobotTrajectory & trajectory,
+                                              const std::function<bool()> & canceled = [] { return false; })
     {
-        const auto & base_path = trajectory.multi_dof_joint_trajectory;
-        if (base_path.points.empty() || !node_->get_parameter("stop_when_blocked").as_bool())
-            return group->execute(trajectory);
-
+        const bool check_path = !trajectory.multi_dof_joint_trajectory.points.empty() &&
+                                node_->get_parameter("stop_when_blocked").as_bool();
         const std::string name = group->getName();
-        if (const auto blocked = blockedAhead(name, trajectory, 0)) {
-            RCLCPP_ERROR(node_->get_logger(), "[%s] not moving: %s", name.c_str(), blocked->c_str());
-            return moveit::core::MoveItErrorCode::MOTION_PLAN_INVALIDATED_BY_ENVIRONMENT_CHANGE;
+        if (check_path) {
+            if (const auto blocked = blockedAhead(name, trajectory, 0)) {
+                RCLCPP_ERROR(node_->get_logger(), "[%s] not moving: %s", name.c_str(), blocked->c_str());
+                return moveit::core::MoveItErrorCode::MOTION_PLAN_INVALIDATED_BY_ENVIRONMENT_CHANGE;
+            }
         }
+        if (canceled()) return moveit::core::MoveItErrorCode::PREEMPTED;
 
         std::mutex mutex;
         std::condition_variable finished;
@@ -1396,14 +1407,16 @@ public:
             std::unique_lock<std::mutex> lock(mutex);
             while (!finished.wait_for(lock, std::chrono::milliseconds(200), [&]() { return done; })) {
                 lock.unlock();
-                if (!stopping) {
+                stopping = stopping || canceled();
+                if (!stopping && check_path) {
                     waypoint = reachedWaypoint(trajectory, waypoint, (node_->now() - start).seconds());
                     if (const auto blocked = blockedAhead(name, trajectory, waypoint + 1)) {
                         RCLCPP_ERROR(node_->get_logger(), "[%s] stopping: %s", name.c_str(), blocked->c_str());
                         stopping = true;
                     }
                 }
-                // Repeated until the motion ends, in case a stop arrives before move_group has started it.
+                // Repeated until the motion ends: a stop that arrives before move_group has started it is lost,
+                // also the one that the cancel callbacks send.
                 if (stopping) group->stop();
                 lock.lock();
             }
@@ -1416,6 +1429,24 @@ public:
         finished.notify_all();
         watcher.join();
         return result;
+    }
+
+    // End a goal whose motion did not finish: canceled if its client asked for that, otherwise aborted.
+    template <typename GoalHandle, typename Result>
+    static void endUnfinished(const std::shared_ptr<GoalHandle> & goal_handle, const std::shared_ptr<Result> & result)
+    {
+        const bool canceled = goal_handle->is_canceling();
+        result->success = false;
+        result->status = canceled ? "Canceled" : "Execution Failed";
+        if (canceled) goal_handle->canceled(result);
+        else goal_handle->abort(result);
+    }
+
+    // Keep a plan_only plan for /execute_stored_plan.
+    void storePlan(const std::string & group_name, MoveGroupInterface::Plan plan)
+    {
+        std::lock_guard<std::mutex> lock(stored_plans_mtx_);
+        stored_plans_[group_name] = std::move(plan);
     }
 
     // The waypoint the robot has reached, or `from` while the base pose is not known.
@@ -1890,18 +1921,17 @@ public:
 
         if (plan_success) {
             if (plan_only_) {
-                stored_plans_[goal->group_name] = plan;
+                storePlan(goal->group_name, plan);
                 result->success = true; result->status = "Plan Only";
                 goal_handle->succeed(result);
             } else {
-                auto err = executePlan(group, plan.trajectory);
+                auto err = executePlan(group, plan.trajectory, [&] { return goal_handle->is_canceling(); });
                 if (err == moveit::core::MoveItErrorCode::SUCCESS) {
                     flushPendingGraspRemovals();
                     result->success = true; result->status = "Success";
                     goal_handle->succeed(result);
                 } else {
-                    result->success = false; result->status = "Execution Failed";
-                    goal_handle->abort(result);
+                    endUnfinished(goal_handle, result);
                 }
             }
         } else {
@@ -2037,28 +2067,26 @@ public:
             if (using_cartesian_result) {
                 MoveGroupInterface::Plan stored;
                 stored.trajectory = cartesian_traj;
-                stored_plans_[goal->group_name] = stored;
+                storePlan(goal->group_name, stored);
             } else {
-                stored_plans_[goal->group_name] = plan;
+                storePlan(goal->group_name, plan);
             }
             result->success = true; result->status = "Plan Only";
             goal_handle->succeed(result);
             return;
         }
 
-        moveit::core::MoveItErrorCode err = moveit::core::MoveItErrorCode::FAILURE;
-        if (plan_success) {
-            err = executePlan(group, using_cartesian_result ? cartesian_traj : plan.trajectory);
-        }
-
-        if (err == moveit::core::MoveItErrorCode::SUCCESS) {
+        if (!plan_success) {
+            result->success = false; result->status = "Planning Failed";
+            goal_handle->abort(result);
+        } else if (executePlan(group, using_cartesian_result ? cartesian_traj : plan.trajectory,
+                               [&] { return goal_handle->is_canceling(); }) ==
+                   moveit::core::MoveItErrorCode::SUCCESS) {
             flushPendingGraspRemovals();   // motion succeeded -> delete released grasp box(es)
             result->success = true; result->status = "Success";
             goal_handle->succeed(result);
         } else {
-            result->success = false;
-            result->status = plan_success ? "Execution Failed" : "Planning Failed";
-            goal_handle->abort(result);
+            endUnfinished(goal_handle, result);
         }
     }
 
@@ -2150,18 +2178,17 @@ public:
 
         if (plan_success) {
             if (plan_only_) {
-                stored_plans_[goal->group_name] = plan;
+                storePlan(goal->group_name, plan);
                 result->success = true; result->status = "Plan Only";
                 goal_handle->succeed(result);
             } else {
-                auto err = executePlan(group, plan.trajectory);
+                auto err = executePlan(group, plan.trajectory, [&] { return goal_handle->is_canceling(); });
                 if (err == moveit::core::MoveItErrorCode::SUCCESS) {
                     flushPendingGraspRemovals();
                     result->success = true; result->status = "Success";
                     goal_handle->succeed(result);
                 } else {
-                    result->success = false; result->status = "Execution Failed";
-                    goal_handle->abort(result);
+                    endUnfinished(goal_handle, result);
                 }
             }
         } else {
@@ -2229,16 +2256,16 @@ public:
             result->success = false; result->status = "Planning Failed";
             goal_handle->abort(result);
         } else if (plan_only_) {
-            stored_plans_[goal->group_name] = plan;
+            storePlan(goal->group_name, plan);
             result->success = true; result->status = "Plan Only";
             goal_handle->succeed(result);
-        } else if (executePlan(group, plan.trajectory) == moveit::core::MoveItErrorCode::SUCCESS) {
+        } else if (executePlan(group, plan.trajectory, [&] { return goal_handle->is_canceling(); }) ==
+                   moveit::core::MoveItErrorCode::SUCCESS) {
             flushPendingGraspRemovals();
             result->success = true; result->status = "Success";
             goal_handle->succeed(result);
         } else {
-            result->success = false; result->status = "Execution Failed";
-            goal_handle->abort(result);
+            endUnfinished(goal_handle, result);
         }
     }
 
@@ -2425,18 +2452,19 @@ public:
 
         if (plan_success) {
             if (plan_only_) {
-                stored_plans_[goal->group_name] = plan;
+                storePlan(goal->group_name, plan);
                 result->success = true;
                 goal_handle->succeed(result);
             } else {
-                auto err = executePlan(group, plan.trajectory);
+                auto err = executePlan(group, plan.trajectory, [&] { return goal_handle->is_canceling(); });
                 if (err == moveit::core::MoveItErrorCode::SUCCESS) {
                     flushPendingGraspRemovals();
                     result->success = true;
                     goal_handle->succeed(result);
                 } else {
                     result->success = false;
-                    goal_handle->abort(result);
+                    if (goal_handle->is_canceling()) goal_handle->canceled(result);
+                    else goal_handle->abort(result);
                 }
             }
         } else {
@@ -2525,11 +2553,11 @@ public:
 
         if (plan_success) {
             if (plan_only_) {
-                stored_plans_[goal->group_name] = plan;
+                storePlan(goal->group_name, plan);
                 result->success = true; result->status = "Plan Only";
                 goal_handle->succeed(result);
             } else {
-                auto err = executePlan(group, plan.trajectory);
+                auto err = executePlan(group, plan.trajectory, [&] { return goal_handle->is_canceling(); });
                 if (err == moveit::core::MoveItErrorCode::SUCCESS) {
                     flushPendingGraspRemovals();
                     result->success = true; result->status = "Success";
@@ -2537,8 +2565,7 @@ public:
                     RCLCPP_INFO(node_->get_logger(), "SetJointPosition succeeded for %s",
                                 goal->group_name.c_str());
                 } else {
-                    result->success = false; result->status = "Execution Failed";
-                    goal_handle->abort(result);
+                    endUnfinished(goal_handle, result);
                 }
             }
         } else {
@@ -2706,6 +2733,7 @@ private:
     // finger_padding_ (m) so planning keeps clearance from the (octomap-sensed)
     // table. Applied once via a deferred one-shot timer after move_group is up.
     bool plan_only_;
+    std::mutex stored_plans_mtx_;      // written by the goal threads, read by /execute_stored_plan
     std::map<std::string, MoveGroupInterface::Plan> stored_plans_;
 
     bool finger_padding_enable_;
