@@ -17,6 +17,7 @@
 #include <my_robot_interfaces/action/control_gripper.hpp>
 #include <my_robot_interfaces/action/go_to_home.hpp>
 #include <my_robot_interfaces/action/go_to_pose_quaternion.hpp>
+#include <my_robot_interfaces/action/go_to_bimanual_pose.hpp>
 #include <my_robot_interfaces/action/set_joint_position.hpp>
 #include <my_robot_interfaces/srv/get_ee_pose.hpp>
 #include <my_robot_interfaces/srv/get_joint_states.hpp>
@@ -34,12 +35,14 @@
 #include <moveit_msgs/msg/link_padding.hpp>
 #include <moveit_msgs/srv/get_planning_scene.hpp>
 #include <moveit_msgs/srv/apply_planning_scene.hpp>
+#include <moveit_msgs/srv/get_state_validity.hpp>
 #include <shape_msgs/msg/solid_primitive.hpp>
 #include <cmath>
 #include <stdexcept>
 #include <sensor_msgs/msg/joint_state.hpp>
 #include <std_srvs/srv/trigger.hpp>
 #include <std_srvs/srv/set_bool.hpp>
+#include <condition_variable>
 #include <thread>
 #include <mutex>
 #include <cstdint>
@@ -52,6 +55,7 @@
 #include <string>
 
 #include "collision_matrix_edit.hpp"
+#include "path_watch.hpp"
 
 using MoveGroupInterface = moveit::planning_interface::MoveGroupInterface;
 using PlanningSceneInterface = moveit::planning_interface::PlanningSceneInterface;
@@ -65,6 +69,8 @@ using GoalHandleControlGripper = rclcpp_action::ServerGoalHandle<ControlGripper>
 using GoalHandleGoToHome = rclcpp_action::ServerGoalHandle<GoToHome>;
 using GoToPoseQuaternion = my_robot_interfaces::action::GoToPoseQuaternion;
 using GoalHandleGoToPoseQuaternion = rclcpp_action::ServerGoalHandle<GoToPoseQuaternion>;
+using GoToBimanualPose = my_robot_interfaces::action::GoToBimanualPose;
+using GoalHandleGoToBimanualPose = rclcpp_action::ServerGoalHandle<GoToBimanualPose>;
 using SetJointPosition = my_robot_interfaces::action::SetJointPosition;
 using GoalHandleSetJointPosition = rclcpp_action::ServerGoalHandle<SetJointPosition>;
 using GripperCommand = control_msgs::action::GripperCommand;
@@ -102,6 +108,22 @@ public:
         right_arm_lift_ = std::make_shared<MoveGroupInterface>(node_, "right_arm_lift");
         both_arms_      = std::make_shared<MoveGroupInterface>(node_, "both_arms");
         both_arms_lift_ = std::make_shared<MoveGroupInterface>(node_, "both_arms_lift");
+        arm_groups_ = {
+            {"left_arm", left_arm_}, {"right_arm", right_arm_},
+            {"left_arm_lift", left_arm_lift_}, {"right_arm_lift", right_arm_lift_},
+            {"both_arms", both_arms_}, {"both_arms_lift", both_arms_lift_}};
+        // Arm, lift and base together. These groups exist only when the robot model has the planar
+        // virtual joint, that is with map_frame set (commander.launch.py map_frame:=map), and
+        // move_group must run with the same map_frame.
+        for (const std::string name : {"whole_body_left_arm", "whole_body_right_arm", "whole_body_both_arms"})
+        {
+            if (!left_arm_->getRobotModel()->hasJointModelGroup(name)) continue;
+            arm_groups_[name] = std::make_shared<MoveGroupInterface>(node_, name);
+        }
+        if (arm_groups_.count("whole_body_left_arm"))
+            arm_groups_["whole_body_left_arm"]->setEndEffectorLink(left_arm_->getEndEffectorLink());
+        if (arm_groups_.count("whole_body_right_arm"))
+            arm_groups_["whole_body_right_arm"]->setEndEffectorLink(right_arm_->getEndEffectorLink());
         srdf_acm_ = collision_detection::AllowedCollisionMatrix(*left_arm_->getRobotModel()->getSRDF());
 
         // Velocity and acceleration scaling for the arm groups, as fractions of
@@ -119,8 +141,7 @@ public:
             "max_acceleration_scaling_factor",
             "robot_description_planning.default_acceleration_scaling_factor", 0.3,
             "Maximum acceleration scaling factor for the arm groups, in (0, 1]");
-        for (auto & grp : {left_arm_, right_arm_, left_arm_lift_, right_arm_lift_,
-                           both_arms_, both_arms_lift_})
+        for (auto & [name, grp] : arm_groups_)
         {
             grp->setMaxVelocityScalingFactor(max_velocity_scaling);
             grp->setMaxAccelerationScalingFactor(max_acceleration_scaling);
@@ -140,20 +161,17 @@ public:
 
         // Grippers keep the default planner (RRTstar isn't configured for the
         // gripper groups) and the short 1 s budget.
-        for (auto &grp : {left_arm_, right_arm_, left_arm_lift_, right_arm_lift_,
-                          both_arms_, both_arms_lift_})
+        for (auto & [name, grp] : arm_groups_)
         {
             grp->setPlannerId(planner_id);
+            grp->setPlanningTime(arm_planning_time);
+            grp->setNumPlanningAttempts(10000);
         }
-
-        left_arm_->setPlanningTime(arm_planning_time);
-        right_arm_->setPlanningTime(arm_planning_time);
-        left_gripper_->setPlanningTime(1.0);
-        right_gripper_->setPlanningTime(1.0);
-        left_arm_lift_->setPlanningTime(arm_planning_time);
-        right_arm_lift_->setPlanningTime(arm_planning_time);
-        both_arms_->setPlanningTime(arm_planning_time);
-        both_arms_lift_->setPlanningTime(arm_planning_time);
+        for (auto & grp : {left_gripper_, right_gripper_})
+        {
+            grp->setPlanningTime(1.0);
+            grp->setNumPlanningAttempts(100);
+        }
 
         RCLCPP_INFO(node_->get_logger(),
                     "Arm groups using planner '%s' with %.1f s planning time",
@@ -169,7 +187,8 @@ public:
         // (pose target, default pipeline). Needs move_group with the pipeline (walkie_hybrid_planner's
         // moveit_hybrid.launch.py) and monopi_ik_server; commander.launch.py use_monopi:=true starts the
         // latter. Read on every command, so `ros2 param set /bimanual_commander use_monopi false` switches
-        // back live.
+        // back live. Pose goals of the whole_body* groups and go_to_bimanual_pose take their goal
+        // configuration from that IK either way: the kinematics plugin cannot solve them.
         node_->declare_parameter<bool>("use_monopi", false);
         monopi_pipeline_ = node_->declare_parameter<std::string>("monopi_pipeline", "MonoPi");
         monopi_ik_timeout_ = node_->declare_parameter<double>("monopi_ik_timeout", 3.0);
@@ -177,14 +196,11 @@ public:
             node_->declare_parameter<std::string>("monopi_ik_service", "/monopi_ik/solve"),
             rclcpp::ServicesQoS(), callback_group_);
 
-        left_arm_->setNumPlanningAttempts(10000);
-        right_arm_->setNumPlanningAttempts(10000);
-        left_gripper_->setNumPlanningAttempts(100);
-        right_gripper_->setNumPlanningAttempts(100);
-        left_arm_lift_->setNumPlanningAttempts(10000);
-        right_arm_lift_->setNumPlanningAttempts(10000);
-        both_arms_->setNumPlanningAttempts(10000);
-        both_arms_lift_->setNumPlanningAttempts(10000);
+        // While a whole-body plan runs, collision-check the rest of it against the live planning scene and
+        // stop if something is in the way (executePlan). Read at the start of each motion.
+        node_->declare_parameter<bool>("stop_when_blocked", true);
+        state_validity_client_ = node_->create_client<moveit_msgs::srv::GetStateValidity>(
+            "/check_state_validity", rclcpp::ServicesQoS(), callback_group_);
 
         // Software gripper speed cap (command-position units per second).
         // GripperActionController has no velocity limit, so controlGripper()
@@ -248,6 +264,12 @@ public:
             std::bind(&Commander::handle_goal_pose_quat, this, _1, _2),
             std::bind(&Commander::handle_cancel_pose_quat, this, _1),
             std::bind(&Commander::handle_accepted_pose_quat, this, _1));
+
+        go_to_bimanual_pose_server_ = rclcpp_action::create_server<GoToBimanualPose>(
+            node_, "go_to_bimanual_pose",
+            std::bind(&Commander::handle_goal_bimanual_pose, this, _1, _2),
+            std::bind(&Commander::handle_cancel_bimanual_pose, this, _1),
+            std::bind(&Commander::handle_accepted_bimanual_pose, this, _1));
 
         set_joint_position_server_ = rclcpp_action::create_server<SetJointPosition>(
             node_, "set_joint_position",
@@ -462,26 +484,22 @@ public:
                 bool octomap_changed = false;
                 for (const auto & p : params) {
                     if (p.get_name() == "planner_id") {
-                        for (auto & grp : {left_arm_, right_arm_, left_arm_lift_,
-                                           right_arm_lift_, both_arms_, both_arms_lift_})
+                        for (auto & [group_name, grp] : arm_groups_)
                             grp->setPlannerId(p.as_string());
                         RCLCPP_INFO(node_->get_logger(),
                                     "planner_id -> '%s' (live)", p.as_string().c_str());
                     } else if (p.get_name() == "arm_planning_time") {
-                        for (auto & grp : {left_arm_, right_arm_, left_arm_lift_,
-                                           right_arm_lift_, both_arms_, both_arms_lift_})
+                        for (auto & [group_name, grp] : arm_groups_)
                             grp->setPlanningTime(p.as_double());
                         RCLCPP_INFO(node_->get_logger(),
                                     "arm_planning_time -> %.2f s (live)", p.as_double());
                     } else if (p.get_name() == "max_velocity_scaling_factor") {
-                        for (auto & grp : {left_arm_, right_arm_, left_arm_lift_,
-                                           right_arm_lift_, both_arms_, both_arms_lift_})
+                        for (auto & [group_name, grp] : arm_groups_)
                             grp->setMaxVelocityScalingFactor(p.as_double());
                         RCLCPP_INFO(node_->get_logger(),
                                     "max_velocity_scaling_factor -> %.2f (live)", p.as_double());
                     } else if (p.get_name() == "max_acceleration_scaling_factor") {
-                        for (auto & grp : {left_arm_, right_arm_, left_arm_lift_,
-                                           right_arm_lift_, both_arms_, both_arms_lift_})
+                        for (auto & [group_name, grp] : arm_groups_)
                             grp->setMaxAccelerationScalingFactor(p.as_double());
                         RCLCPP_INFO(node_->get_logger(),
                                     "max_acceleration_scaling_factor -> %.2f (live)", p.as_double());
@@ -751,7 +769,7 @@ public:
             response->message = "Invalid group: " + group_name;
             return;
         }
-        auto err = group->execute(it->second);
+        auto err = executePlan(group, it->second.trajectory);
         if (err == moveit::core::MoveItErrorCode::SUCCESS) {
             flushPendingGraspRemovals();
             stored_plans_.erase(it);
@@ -1144,27 +1162,42 @@ public:
     // --- Helper: group selection ---
     std::shared_ptr<MoveGroupInterface> getGroup(const std::string & group_name)
     {
-        if (group_name == "left_arm")       return left_arm_;
-        if (group_name == "right_arm")      return right_arm_;
         if (group_name == "left_gripper")   return left_gripper_;
         if (group_name == "right_gripper")  return right_gripper_;
-        if (group_name == "left_arm_lift")  return left_arm_lift_;
-        if (group_name == "right_arm_lift") return right_arm_lift_;
-        if (group_name == "both_arms")      return both_arms_;
-        if (group_name == "both_arms_lift") return both_arms_lift_;
-        return nullptr;
+        return getArmGroup(group_name);
     }
 
     // --- Helper: arm group only (excludes grippers) ---
     std::shared_ptr<MoveGroupInterface> getArmGroup(const std::string & group_name)
     {
-        if (group_name == "left_arm")       return left_arm_;
-        if (group_name == "right_arm")      return right_arm_;
-        if (group_name == "left_arm_lift")  return left_arm_lift_;
-        if (group_name == "right_arm_lift") return right_arm_lift_;
-        if (group_name == "both_arms")      return both_arms_;
-        if (group_name == "both_arms_lift") return both_arms_lift_;
-        return nullptr;
+        const auto it = arm_groups_.find(group_name);
+        return it == arm_groups_.end() ? nullptr : it->second;
+    }
+
+    // --- Helper: whether the group drives the base (the whole_body* groups) ---
+    static bool movesBase(const std::string & group_name)
+    {
+        return group_name.rfind("whole_body_", 0) == 0;
+    }
+
+    // One pose for one hand: false, with the reason logged, where that cannot be planned.
+    bool acceptsPoseGoal(const std::string & group_name, bool cartesian_path)
+    {
+        if (!getGroup(group_name)) {
+            RCLCPP_ERROR(node_->get_logger(), "Invalid group: %s%s", group_name.c_str(),
+                         movesBase(group_name) ? " (whole-body groups need map_frame, see commander.launch.py)" : "");
+            return false;
+        }
+        if (group_name == "whole_body_both_arms") {
+            RCLCPP_ERROR(node_->get_logger(), "%s takes a pose for each hand: use go_to_bimanual_pose",
+                         group_name.c_str());
+            return false;
+        }
+        if (cartesian_path && movesBase(group_name)) {
+            RCLCPP_ERROR(node_->get_logger(), "cartesian_path is not supported for %s", group_name.c_str());
+            return false;
+        }
+        return true;
     }
 
     // --- Helper: gripper client selection ---
@@ -1192,29 +1225,24 @@ public:
         return ok;
     }
 
-    // Goal configuration for a pose of the group's end-effector link, from the MonoPi goal IK. Only the
-    // single-arm groups (one hand, one pose); false if the IK is not running or does not reach the pose.
+    // Goal configuration that puts each link at its pose, from the MonoPi goal IK. False if the IK is not
+    // running or does not reach the poses.
     bool monopiGoal(std::shared_ptr<MoveGroupInterface> group, const std::string & group_name,
-                    const std::string & frame, const geometry_msgs::msg::Pose & target,
+                    const std::vector<std::string> & links,
+                    const std::vector<geometry_msgs::msg::PoseStamped> & poses,
                     std::map<std::string, double> & goal)
     {
-        static const std::set<std::string> single_arm = {
-            "left_arm", "right_arm", "left_arm_lift", "right_arm_lift"};
-        if (!single_arm.count(group_name)) return false;
-        const std::string link = group->getEndEffectorLink();
-        if (link.empty() || !monopi_ik_client_->wait_for_service(std::chrono::milliseconds(200))) {
+        const bool no_link = std::count(links.begin(), links.end(), "") > 0;
+        if (no_link || !monopi_ik_client_->wait_for_service(std::chrono::milliseconds(200))) {
             RCLCPP_WARN(node_->get_logger(), "[%s] MonoPi IK %s", group_name.c_str(),
-                        link.empty() ? "skipped: the group has no end-effector link"
-                                     : "service not available");
+                        no_link ? "skipped: the group has no end-effector link"
+                                : "service not available");
             return false;
         }
         auto req = std::make_shared<SolveIK::Request>();
         req->group_name = group_name;
-        req->link_names = {link};
-        geometry_msgs::msg::PoseStamped ps;
-        ps.header.frame_id = frame;
-        ps.pose = target;
-        req->poses = {ps};
+        req->link_names = links;
+        req->poses = poses;
         auto future = monopi_ik_client_->async_send_request(req);
         if (future.wait_for(std::chrono::duration<double>(monopi_ik_timeout_)) != std::future_status::ready) {
             monopi_ik_client_->remove_pending_request(future);
@@ -1243,22 +1271,170 @@ public:
         return true;
     }
 
+    // Set the joint target of a whole_body* group, base pose included (variables virtual_joint/x, /y and
+    // /theta, in the map frame).
+    bool setWholeBodyTarget(std::shared_ptr<MoveGroupInterface> group, std::map<std::string, double> goal)
+    {
+        const auto model = group->getRobotModel();
+        const auto & base = model->getRootJoint()->getVariableNames();
+        geometry_msgs::msg::TransformStamped now;
+        try {
+            now = tf_buffer_->lookupTransform(model->getModelFrame(), model->getRootLinkName(),
+                                              tf2::TimePointZero);
+        } catch (const tf2::TransformException & ex) {
+            RCLCPP_ERROR(node_->get_logger(), "[%s] no base pose: %s", group->getName().c_str(), ex.what());
+            return false;
+        }
+        // MoveIt bounds the heading to [-pi, pi]; the planners turn the short way from there.
+        goal.at(base[2]) = std::remainder(goal.at(base[2]), 2.0 * M_PI);
+        // The base may only plan inside this box. Around the drive, it keeps the random sampling of the
+        // fallback planner to the part of the room that matters.
+        const double x = now.transform.translation.x, y = now.transform.translation.y;
+        const double margin = 1.0;
+        group->setWorkspace(std::min(x, goal.at(base[0])) - margin, std::min(y, goal.at(base[1])) - margin, -1.0,
+                            std::max(x, goal.at(base[0])) + margin, std::max(y, goal.at(base[1])) + margin, 3.0);
+        // 0.02 rad of heading would already move the hand by 2 cm at arm's length.
+        group->setGoalJointTolerance(1e-3);
+        if (!group->setJointValueTarget(goal)) {
+            RCLCPP_ERROR(node_->get_logger(), "[%s] the goal is outside the joint limits",
+                         group->getName().c_str());
+            return false;
+        }
+        RCLCPP_INFO(node_->get_logger(), "[%s] base goal X:%.2f Y:%.2f heading:%.2f, %.2f m away",
+                    group->getName().c_str(), goal.at(base[0]), goal.at(base[1]), goal.at(base[2]),
+                    std::hypot(goal.at(base[0]) - x, goal.at(base[1]) - y));
+        return true;
+    }
+
+    // Plan to poses that only the MonoPi goal IK can solve: a whole_body* group, or both hands.
+    bool planIkGoal(std::shared_ptr<MoveGroupInterface> group, const std::string & group_name,
+                    const std::vector<std::string> & links,
+                    const std::vector<geometry_msgs::msg::PoseStamped> & poses, MoveGroupInterface::Plan & plan)
+    {
+        std::map<std::string, double> goal;
+        if (!monopiGoal(group, group_name, links, poses, goal)) return false;
+        if (movesBase(group_name) ? !setWholeBodyTarget(group, goal) : !group->setJointValueTarget(goal))
+            return false;
+        return planJointGoal(group, plan);
+    }
+
     // Plan to a pose of the group's end-effector link (in the group's pose reference frame `frame`). With
     // use_monopi: MonoPi IK -> joint goal -> pipeline MonoPi; if any of that fails, and without use_monopi,
-    // a pose target with the default pipeline (OMPL, the kinematics plugin's IK).
+    // a pose target with the default pipeline (OMPL, the kinematics plugin's IK). The whole_body* groups
+    // have no kinematics plugin, so they plan to the MonoPi IK goal or fail.
     bool planPoseGoal(std::shared_ptr<MoveGroupInterface> group, const std::string & group_name,
                       const std::string & frame, const geometry_msgs::msg::Pose & target,
                       MoveGroupInterface::Plan & plan)
     {
-        std::map<std::string, double> goal;
-        if (useMonoPi() && monopiGoal(group, group_name, frame, target, goal)) {
-            group->setJointValueTarget(goal);
-            if (planJointGoal(group, plan)) return true;
-            RCLCPP_WARN(node_->get_logger(), "[%s] no plan to the MonoPi IK goal; planning the pose target "
+        geometry_msgs::msg::PoseStamped pose;
+        pose.header.frame_id = frame;
+        pose.pose = target;
+        const std::string link = group->getEndEffectorLink();
+        if (movesBase(group_name)) return planIkGoal(group, group_name, {link}, {pose}, plan);
+        if (useMonoPi() && !link.empty()) {
+            if (planIkGoal(group, group_name, {link}, {pose}, plan)) return true;
+            RCLCPP_WARN(node_->get_logger(), "[%s] no plan to a MonoPi IK goal; planning the pose target "
                         "with the default pipeline", group_name.c_str());
         }
         group->setPoseTarget(target);
         return group->plan(plan) == moveit::core::MoveItErrorCode::SUCCESS;
+    }
+
+    // What the robot would hit at one of the waypoints from `first` on, checked by move_group against its
+    // live planning scene, or why that could not be checked. Nothing if the way is free.
+    std::optional<std::string> blockedAhead(const std::string & group_name,
+                                            const moveit_msgs::msg::RobotTrajectory & trajectory, size_t first)
+    {
+        using Validity = moveit_msgs::srv::GetStateValidity;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        if (!state_validity_client_->wait_for_service(std::chrono::seconds(2)))
+            return "/check_state_validity is not available";
+        const size_t count = trajectory.multi_dof_joint_trajectory.points.size();
+        // One request at a time: a service queues only 10 of them and drops the rest without an error.
+        for (const size_t i : path_watch::waypointsToCheck(first, count, 25)) {
+            auto request = std::make_shared<Validity::Request>();
+            request->group_name = group_name;
+            request->robot_state = path_watch::waypointState(trajectory, i);
+            auto future = state_validity_client_->async_send_request(request);
+            if (future.wait_until(deadline) != std::future_status::ready) {
+                state_validity_client_->remove_pending_request(future);
+                return "/check_state_validity did not answer in 2 s";
+            }
+            const auto answer = future.get();
+            if (answer->valid) continue;
+            std::string blocked = "waypoint " + std::to_string(i) + " of " + std::to_string(count) + " is not valid";
+            if (!answer->contacts.empty())
+                blocked += ": " + answer->contacts[0].contact_body_1 + " would hit " +
+                           answer->contacts[0].contact_body_2;
+            return blocked;
+        }
+        return std::nullopt;
+    }
+
+    // Execute a planned trajectory. While one drives the base, check the rest of it every 0.2 s and stop when
+    // something is in the way: move_group does not, and the base commands do not pass Nav2's collision monitor.
+    moveit::core::MoveItErrorCode executePlan(std::shared_ptr<MoveGroupInterface> group,
+                                              const moveit_msgs::msg::RobotTrajectory & trajectory)
+    {
+        const auto & base_path = trajectory.multi_dof_joint_trajectory;
+        if (base_path.points.empty() || !node_->get_parameter("stop_when_blocked").as_bool())
+            return group->execute(trajectory);
+
+        const std::string name = group->getName();
+        if (const auto blocked = blockedAhead(name, trajectory, 0)) {
+            RCLCPP_ERROR(node_->get_logger(), "[%s] not moving: %s", name.c_str(), blocked->c_str());
+            return moveit::core::MoveItErrorCode::MOTION_PLAN_INVALIDATED_BY_ENVIRONMENT_CHANGE;
+        }
+
+        std::mutex mutex;
+        std::condition_variable finished;
+        bool done = false;
+        std::thread watcher([&]() {
+            const auto start = node_->now();
+            size_t waypoint = 0;
+            bool stopping = false;
+            std::unique_lock<std::mutex> lock(mutex);
+            while (!finished.wait_for(lock, std::chrono::milliseconds(200), [&]() { return done; })) {
+                lock.unlock();
+                if (!stopping) {
+                    waypoint = reachedWaypoint(trajectory, waypoint, (node_->now() - start).seconds());
+                    if (const auto blocked = blockedAhead(name, trajectory, waypoint + 1)) {
+                        RCLCPP_ERROR(node_->get_logger(), "[%s] stopping: %s", name.c_str(), blocked->c_str());
+                        stopping = true;
+                    }
+                }
+                // Repeated until the motion ends, in case a stop arrives before move_group has started it.
+                if (stopping) group->stop();
+                lock.lock();
+            }
+        });
+        const auto result = group->execute(trajectory);
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            done = true;
+        }
+        finished.notify_all();
+        watcher.join();
+        return result;
+    }
+
+    // The waypoint the robot has reached, or `from` while the base pose is not known.
+    size_t reachedWaypoint(const moveit_msgs::msg::RobotTrajectory & trajectory, size_t from, double elapsed)
+    {
+        std::map<std::string, double> joints;
+        {
+            std::lock_guard<std::mutex> lock(joint_positions_mtx_);
+            joints = joint_positions_;
+        }
+        try {
+            const auto base = tf_buffer_->lookupTransform(
+                trajectory.multi_dof_joint_trajectory.header.frame_id,
+                left_arm_->getRobotModel()->getRootLinkName(), tf2::TimePointZero);
+            return path_watch::reachedWaypoint(trajectory, joints, base.transform, from, elapsed);
+        } catch (const tf2::TransformException & ex) {
+            RCLCPP_WARN(node_->get_logger(), "Watching the path without the base pose: %s", ex.what());
+            return from;
+        }
     }
 
     bool executeTarget(std::shared_ptr<MoveGroupInterface> group,
@@ -1361,8 +1537,12 @@ public:
     // currentGripperPos() is a cheap, thread-safe, always-fresh lookup.
     void jointStatesCb(const sensor_msgs::msg::JointState::SharedPtr msg)
     {
-        std::lock_guard<std::mutex> lk(finger_pos_mtx_);
         const size_t n = std::min(msg->name.size(), msg->position.size());
+        {
+            std::lock_guard<std::mutex> lk(joint_positions_mtx_);
+            for (size_t i = 0; i < n; ++i) joint_positions_[msg->name[i]] = msg->position[i];
+        }
+        std::lock_guard<std::mutex> lk(finger_pos_mtx_);
         for (size_t i = 0; i < n; ++i) {
             if (msg->name[i] == "openarm_left_finger_joint1")
                 finger_pos_["left_gripper"] = msg->position[i];
@@ -1633,10 +1813,8 @@ public:
         std::shared_ptr<const GoToPose::Goal> goal)
     {
         (void)uuid;
-        if (!getGroup(goal->group_name)) {
-            RCLCPP_ERROR(node_->get_logger(), "Invalid group: %s", goal->group_name.c_str());
+        if (!acceptsPoseGoal(goal->group_name, goal->cartesian_path))
             return rclcpp_action::GoalResponse::REJECT;
-        }
         return rclcpp_action::GoalResponse::ACCEPT_AND_EXECUTE;
     }
 
@@ -1716,7 +1894,7 @@ public:
                 result->success = true; result->status = "Plan Only";
                 goal_handle->succeed(result);
             } else {
-                auto err = group->execute(plan);
+                auto err = executePlan(group, plan.trajectory);
                 if (err == moveit::core::MoveItErrorCode::SUCCESS) {
                     flushPendingGraspRemovals();
                     result->success = true; result->status = "Success";
@@ -1739,7 +1917,8 @@ public:
         std::shared_ptr<const GoToPoseRelative::Goal> goal)
     {
         (void)uuid;
-        if (!getGroup(goal->group_name)) return rclcpp_action::GoalResponse::REJECT;
+        if (!acceptsPoseGoal(goal->group_name, goal->cartesian_path))
+            return rclcpp_action::GoalResponse::REJECT;
         return rclcpp_action::GoalResponse::ACCEPT_AND_EXECUTE;
     }
 
@@ -1869,7 +2048,7 @@ public:
 
         moveit::core::MoveItErrorCode err = moveit::core::MoveItErrorCode::FAILURE;
         if (plan_success) {
-            err = using_cartesian_result ? group->execute(cartesian_traj) : group->execute(plan);
+            err = executePlan(group, using_cartesian_result ? cartesian_traj : plan.trajectory);
         }
 
         if (err == moveit::core::MoveItErrorCode::SUCCESS) {
@@ -1890,10 +2069,8 @@ public:
         std::shared_ptr<const GoToPoseQuaternion::Goal> goal)
     {
         (void)uuid;
-        if (!getGroup(goal->group_name)) {
-            RCLCPP_ERROR(node_->get_logger(), "Invalid group: %s", goal->group_name.c_str());
+        if (!acceptsPoseGoal(goal->group_name, goal->cartesian_path))
             return rclcpp_action::GoalResponse::REJECT;
-        }
         return rclcpp_action::GoalResponse::ACCEPT_AND_EXECUTE;
     }
 
@@ -1977,7 +2154,7 @@ public:
                 result->success = true; result->status = "Plan Only";
                 goal_handle->succeed(result);
             } else {
-                auto err = group->execute(plan);
+                auto err = executePlan(group, plan.trajectory);
                 if (err == moveit::core::MoveItErrorCode::SUCCESS) {
                     flushPendingGraspRemovals();
                     result->success = true; result->status = "Success";
@@ -1989,6 +2166,78 @@ public:
             }
         } else {
             result->success = false; result->status = "Planning Failed";
+            goal_handle->abort(result);
+        }
+    }
+
+    // ========== GoToBimanualPose ==========
+
+    rclcpp_action::GoalResponse handle_goal_bimanual_pose(
+        const rclcpp_action::GoalUUID & uuid,
+        std::shared_ptr<const GoToBimanualPose::Goal> goal)
+    {
+        (void)uuid;
+        const std::string & name = goal->group_name;
+        if (!getArmGroup(name) ||
+            (name != "both_arms" && name != "both_arms_lift" && name != "whole_body_both_arms")) {
+            RCLCPP_ERROR(node_->get_logger(), "GoToBimanualPose does not support group: %s%s", name.c_str(),
+                         movesBase(name) ? " (whole-body groups need map_frame, see commander.launch.py)" : "");
+            return rclcpp_action::GoalResponse::REJECT;
+        }
+        return rclcpp_action::GoalResponse::ACCEPT_AND_EXECUTE;
+    }
+
+    rclcpp_action::CancelResponse handle_cancel_bimanual_pose(
+        const std::shared_ptr<GoalHandleGoToBimanualPose> goal_handle)
+    {
+        RCLCPP_INFO(node_->get_logger(), "Received cancel GoToBimanualPose");
+        (void)goal_handle;
+        both_arms_->stop();   // stops whatever move_group is executing, whichever group it is for
+        return rclcpp_action::CancelResponse::ACCEPT;
+    }
+
+    void handle_accepted_bimanual_pose(const std::shared_ptr<GoalHandleGoToBimanualPose> goal_handle) {
+        std::thread{std::bind(&Commander::execute_go_to_bimanual_pose, this, goal_handle)}.detach();
+    }
+
+    void execute_go_to_bimanual_pose(const std::shared_ptr<GoalHandleGoToBimanualPose> goal_handle)
+    {
+        auto result = std::make_shared<GoToBimanualPose::Result>();
+        const auto goal = goal_handle->get_goal();
+        auto group = getGroup(goal->group_name);
+
+        group->setStartStateToCurrentState();
+        group->setGoalTolerance(0.02);
+
+        const auto & left = goal->left_pose.pose.position;
+        const auto & right = goal->right_pose.pose.position;
+        RCLCPP_INFO(node_->get_logger(),
+                    "[%s] Planning to left X:%.2f Y:%.2f Z:%.2f, right X:%.2f Y:%.2f Z:%.2f",
+                    goal->group_name.c_str(), left.x, left.y, left.z, right.x, right.y, right.z);
+
+        MoveGroupInterface::Plan plan;
+        const bool plan_success = planIkGoal(
+            group, goal->group_name, {left_arm_->getEndEffectorLink(), right_arm_->getEndEffectorLink()},
+            {goal->left_pose, goal->right_pose}, plan);
+
+        if (goal_handle->is_canceling()) {
+            result->success = false; result->status = "Canceled";
+            goal_handle->canceled(result); return;
+        }
+
+        if (!plan_success) {
+            result->success = false; result->status = "Planning Failed";
+            goal_handle->abort(result);
+        } else if (plan_only_) {
+            stored_plans_[goal->group_name] = plan;
+            result->success = true; result->status = "Plan Only";
+            goal_handle->succeed(result);
+        } else if (executePlan(group, plan.trajectory) == moveit::core::MoveItErrorCode::SUCCESS) {
+            flushPendingGraspRemovals();
+            result->success = true; result->status = "Success";
+            goal_handle->succeed(result);
+        } else {
+            result->success = false; result->status = "Execution Failed";
             goal_handle->abort(result);
         }
     }
@@ -2127,7 +2376,10 @@ public:
     {
         auto result = std::make_shared<GoToHome::Result>();
         const auto goal = goal_handle->get_goal();
-        auto group = getGroup(goal->group_name);
+        // Named states have no base pose, so a whole-body group goes there with its arms and lift, and the
+        // base stays: whole_body_left_arm plans as left_arm_lift.
+        auto group = getGroup(movesBase(goal->group_name)
+            ? goal->group_name.substr(std::string("whole_body_").size()) + "_lift" : goal->group_name);
 
         if (!group) {
             goal_handle->abort(result); return;
@@ -2177,7 +2429,7 @@ public:
                 result->success = true;
                 goal_handle->succeed(result);
             } else {
-                auto err = group->execute(plan);
+                auto err = executePlan(group, plan.trajectory);
                 if (err == moveit::core::MoveItErrorCode::SUCCESS) {
                     flushPendingGraspRemovals();
                     result->success = true;
@@ -2252,10 +2504,19 @@ public:
             RCLCPP_INFO(node_->get_logger(), "  Joint %zu: %.3f rad", i, goal->joint_positions[i]);
         }
 
-        group->setJointValueTarget(goal->joint_positions);
+        bool target_set = true;
+        if (movesBase(goal->group_name)) {
+            const auto & names =
+                group->getRobotModel()->getJointModelGroup(group->getName())->getVariableNames();
+            std::map<std::string, double> target;
+            for (size_t i = 0; i < names.size(); ++i) target[names[i]] = goal->joint_positions[i];
+            target_set = setWholeBodyTarget(group, target);
+        } else {
+            group->setJointValueTarget(goal->joint_positions);
+        }
 
         MoveGroupInterface::Plan plan;
-        bool plan_success = planJointGoal(group, plan);
+        bool plan_success = target_set && planJointGoal(group, plan);
 
         if (goal_handle->is_canceling()) {
             result->success = false; result->status = "Canceled";
@@ -2268,7 +2529,7 @@ public:
                 result->success = true; result->status = "Plan Only";
                 goal_handle->succeed(result);
             } else {
-                auto err = group->execute(plan);
+                auto err = executePlan(group, plan.trajectory);
                 if (err == moveit::core::MoveItErrorCode::SUCCESS) {
                     flushPendingGraspRemovals();
                     result->success = true; result->status = "Success";
@@ -2353,6 +2614,8 @@ private:
     std::shared_ptr<MoveGroupInterface> right_arm_lift_;
     std::shared_ptr<MoveGroupInterface> both_arms_;
     std::shared_ptr<MoveGroupInterface> both_arms_lift_;
+    // Every group except the grippers by name: the six above and, with map_frame, the whole_body* ones.
+    std::map<std::string, std::shared_ptr<MoveGroupInterface>> arm_groups_;
 
     std::shared_ptr<tf2_ros::Buffer> tf_buffer_;
     std::shared_ptr<tf2_ros::TransformListener> tf_listener_;
@@ -2365,6 +2628,7 @@ private:
     rclcpp_action::Server<ControlGripper>::SharedPtr control_gripper_server_;
     rclcpp_action::Server<GoToHome>::SharedPtr go_to_home_server_;
     rclcpp_action::Server<GoToPoseQuaternion>::SharedPtr go_to_pose_quat_server_;
+    rclcpp_action::Server<GoToBimanualPose>::SharedPtr go_to_bimanual_pose_server_;
     rclcpp_action::Server<SetJointPosition>::SharedPtr set_joint_position_server_;
     rclcpp::Service<GetJointStates>::SharedPtr get_joint_states_service_;
     rclcpp::Service<GetEEPose>::SharedPtr get_ee_pose_service_;
@@ -2389,6 +2653,11 @@ private:
     std::string monopi_pipeline_;
     double monopi_ik_timeout_;
     rclcpp::Client<SolveIK>::SharedPtr monopi_ik_client_;
+
+    // Collision checks of the path ahead while a whole-body plan runs (executePlan).
+    rclcpp::Client<moveit_msgs::srv::GetStateValidity>::SharedPtr state_validity_client_;
+    std::mutex joint_positions_mtx_;
+    std::map<std::string, double> joint_positions_;   // the latest /joint_states
 
     // Software gripper speed cap and last commanded position per gripper group,
     // used by controlGripper() to ramp the setpoint (GripperActionController

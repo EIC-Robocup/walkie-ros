@@ -99,6 +99,17 @@ if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
   ament_add_gtest(test_collision_matrix_edit test/test_collision_matrix_edit.cpp)
   ament_target_dependencies(test_collision_matrix_edit moveit_core moveit_msgs)
+  ament_add_gtest(test_path_watch test/test_path_watch.cpp)
+  ament_target_dependencies(test_path_watch moveit_msgs)
+  # These start move_group and the commander. With rmw_zenoh_cpp they need a running rmw_zenohd.
+  find_package(ros_testing REQUIRED)
+  add_ros_test(test/collision_toggles.test.py TIMEOUT 300)
+  add_ros_test(test/gripper_octomap_allowance.test.py TIMEOUT 300)
+  add_ros_test(test/whole_body.test.py TIMEOUT 300)
+  # ros_testing gives each test its own ROS_DOMAIN_ID only when none is set. In one domain, their robots mix.
+  set_tests_properties(
+    test_collision_toggles.test.py test_gripper_octomap_allowance.test.py test_whole_body.test.py
+    PROPERTIES RESOURCE_LOCK bimanual_commander)
 endif()
 
 ament_package()

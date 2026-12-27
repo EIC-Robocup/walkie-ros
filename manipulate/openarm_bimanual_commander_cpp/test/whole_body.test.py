@@ -1,0 +1,167 @@
+"""The commander's whole_body* groups (arm, lift and base in one motion) against the real move_group.
+
+The base controller and the goal IK are the real ones too; stub_robot.py stands in for the robot.
+
+Exit codes are not asserted: move_group and the commander can abort in the middleware during
+shutdown. With rmw_zenoh_cpp the test needs a running router (rmw_zenohd).
+"""
+import math
+import os
+import sys
+import time
+import unittest
+
+from geometry_msgs.msg import Pose, PoseStamped
+from launch import LaunchDescription
+import launch_testing
+from moveit_msgs.msg import CollisionObject, PlanningScene
+from moveit_msgs.srv import ApplyPlanningScene
+from my_robot_interfaces.action import GoToBimanualPose, GoToHome, GoToPose, SetJointPosition
+import pytest
+import rclpy
+from shape_msgs.msg import SolidPrimitive
+from std_srvs.srv import Trigger
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import commander_harness as harness  # noqa: E402
+
+BASE = ('virtual_joint/x', 'virtual_joint/y', 'virtual_joint/theta')
+# Out of reach from the map origin, where every test starts: the base has to drive.
+FAR = (1.75, 0.15, 1.05)
+FAR_RIGHT = (1.75, -0.15, 1.05)
+# The base controller ends within 3 cm and 0.05 rad of its goal, which is up to 5 cm more at the hand.
+HAND_TOLERANCE = 0.09
+WALL_X = 1.6
+
+
+@pytest.mark.launch_test
+def generate_test_description():
+    return LaunchDescription(
+        harness.bringup(map_frame='map') + [launch_testing.actions.ReadyToTest()])
+
+
+def forward(position, frame='map'):
+    """Return the pose of a hand at `position` that points along the frame's x axis."""
+    pose = PoseStamped()
+    pose.header.frame_id = frame
+    pose.pose.position.x, pose.pose.position.y, pose.pose.position.z = position
+    pose.pose.orientation.y = pose.pose.orientation.w = math.sqrt(0.5)
+    return pose
+
+
+def far_goal(**changes):
+    goal = GoToPose.Goal(group_name='whole_body_left_arm', frame_id='map', pitch=math.pi / 2.0)
+    goal.x, goal.y, goal.z = FAR
+    for name, value in changes.items():
+        setattr(goal, name, value)
+    return goal
+
+
+class TestWholeBody(unittest.TestCase):
+
+    @classmethod
+    def setUpClass(cls):
+        rclpy.init()
+        cls.client = harness.CommanderClient('whole_body_test')
+        cls.apply_scene = cls.client.node.create_client(ApplyPlanningScene, '/apply_planning_scene')
+        cls.client.wait_ready()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.client.close()
+        rclpy.try_shutdown()
+
+    def setUp(self):
+        self.assertTrue(self.client.call(self.client.reset, Trigger.Request()).success)
+        time.sleep(0.5)        # until move_group and the commander see the new state
+
+    def base(self):
+        joints = self.client.joints('whole_body_left_arm')
+        return [joints[name] for name in BASE]
+
+    def assert_near(self, position, target):
+        self.assertLess(math.dist(position, target), HAND_TOLERANCE, f'{position} is not at {target}')
+
+    def assert_base_stands(self):
+        before = self.base()
+        time.sleep(1.0)
+        self.assertLess(math.dist(before, self.base()), 0.01, 'The base still moves')
+
+    def wait_until_driving(self):
+        deadline = time.monotonic() + 60.0
+        while self.base()[0] < 0.05:
+            self.assertLess(time.monotonic(), deadline, 'The base never moved')
+            time.sleep(0.05)
+
+    def set_wall(self, operation):
+        """Add or remove a wall between the start and FAR."""
+        wall = CollisionObject(id='wall', operation=operation)
+        wall.header.frame_id = 'map'
+        wall.primitives = [SolidPrimitive(type=SolidPrimitive.BOX, dimensions=[0.1, 6.0, 2.0])]
+        wall.primitive_poses = [Pose()]
+        wall.primitive_poses[0].position.x = WALL_X
+        wall.primitive_poses[0].position.z = 1.0
+        scene = PlanningScene(is_diff=True)
+        scene.robot_state.is_diff = True
+        scene.world.collision_objects = [wall]
+        self.assertTrue(
+            self.client.call(self.apply_scene, ApplyPlanningScene.Request(scene=scene)).success)
+
+    def test_a_pose_out_of_reach_drives_the_base_there(self):
+        result = self.client.run(self.client.go_to_pose, far_goal())
+        self.assertTrue(result.success, result.status)
+        self.assert_near(self.client.hand('left'), FAR)
+        self.assertGreater(self.base()[0], 0.5)
+
+    def test_both_hands_reach_their_poses(self):
+        result = self.client.run(self.client.go_to_bimanual_pose, GoToBimanualPose.Goal(
+            group_name='whole_body_both_arms', left_pose=forward(FAR), right_pose=forward(FAR_RIGHT)))
+        self.assertTrue(result.success, result.status)
+        self.assert_near(self.client.hand('left'), FAR)
+        self.assert_near(self.client.hand('right'), FAR_RIGHT)
+
+    def test_a_named_state_leaves_the_base_where_it_is(self):
+        before = self.client.joints('whole_body_right_arm')
+        result = self.client.run(self.client.go_to_home, GoToHome.Goal(
+            group_name='whole_body_right_arm', pose_name='hands_up'))
+        self.assertTrue(result.success)
+        after = self.client.joints('whole_body_right_arm')
+        arm = [name for name in before if name not in BASE]
+        self.assertGreater(max(abs(after[name] - before[name]) for name in arm), 0.3)
+        self.assertLess(max(abs(after[name] - before[name]) for name in BASE), 0.01)
+
+    def test_a_heading_past_half_a_turn_is_reached_the_short_way(self):
+        joints = self.client.joints('whole_body_left_arm')
+        joints['virtual_joint/theta'] = 2.0 * math.pi - 0.5
+        result = self.client.run(self.client.set_joint_position, SetJointPosition.Goal(
+            group_name='whole_body_left_arm', joint_positions=list(joints.values())))
+        self.assertTrue(result.success, result.status)
+        self.assertAlmostEqual(self.base()[2], -0.5, delta=0.06)
+
+    def test_an_obstacle_on_the_way_stops_the_motion(self):
+        handle = self.client.send(self.client.go_to_pose, far_goal())
+        self.assertTrue(handle.accepted)
+        self.wait_until_driving()
+        self.addCleanup(self.set_wall, CollisionObject.REMOVE)
+        self.set_wall(CollisionObject.ADD)
+        result = self.client.wait(handle.get_result_async(), 30.0).result
+        self.assertFalse(result.success)
+        self.assert_base_stands()
+        self.assertLess(self.client.hand('left')[0], WALL_X)
+
+    def test_a_cancel_stops_the_base(self):
+        handle = self.client.send(self.client.go_to_pose, far_goal())
+        self.assertTrue(handle.accepted)
+        self.wait_until_driving()
+        self.client.wait(handle.cancel_goal_async(), 10.0)
+        result = self.client.wait(handle.get_result_async(), 30.0).result
+        self.assertFalse(result.success)
+        self.assert_base_stands()
+        self.assertGreater(math.dist(self.client.hand('left'), FAR), HAND_TOLERANCE)
+
+    def test_goals_the_groups_cannot_take_are_rejected(self):
+        for goal in (far_goal(group_name='whole_body_both_arms'), far_goal(cartesian_path=True)):
+            self.assertFalse(self.client.send(self.client.go_to_pose, goal).accepted)
+        self.assertFalse(self.client.send(self.client.go_to_bimanual_pose, GoToBimanualPose.Goal(
+            group_name='whole_body_left_arm', left_pose=forward(FAR),
+            right_pose=forward(FAR_RIGHT))).accepted)

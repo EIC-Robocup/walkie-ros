@@ -21,7 +21,8 @@ from my_robot_interfaces.action import (
 from my_robot_interfaces.srv import GetEEPose, GetJointStates
 
 GROUPS = ["left_arm", "right_arm", "left_arm_lift", "right_arm_lift",
-          "both_arms", "both_arms_lift", "left_gripper", "right_gripper"]
+          "both_arms", "both_arms_lift", "left_gripper", "right_gripper",
+          "whole_body_left_arm", "whole_body_right_arm", "whole_body_both_arms"]
 
 MENU = """
 ╔══════════════════════════════════════════╗
@@ -29,6 +30,7 @@ MENU = """
 ╚══════════════════════════════════════════╝
 Groups: left_arm  right_arm  left_arm_lift  right_arm_lift
         both_arms  both_arms_lift  left_gripper  right_gripper
+With map_frame: whole_body_left_arm  whole_body_right_arm  whole_body_both_arms
 
  [1] go_to_pose          x y z roll pitch yaw [frame] [cartesian]
  [2] go_to_pose_relative x y z roll pitch yaw [frame] [cartesian]
