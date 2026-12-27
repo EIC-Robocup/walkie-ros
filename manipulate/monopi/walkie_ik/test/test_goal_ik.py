@@ -12,8 +12,10 @@ import pytest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, ".."))
 
+from geometry_msgs.msg import Point, Quaternion  # noqa: E402
 from walkie_ik import WalkieModel  # noqa: E402
 from walkie_ik.goal_ik import GoalIK  # noqa: E402
+from walkie_ik.ik_server import _matrix  # noqa: E402
 
 
 def _scene():
@@ -45,6 +47,17 @@ def _reached(goal, state, side, R, p, link):
     q, Rq = goal.ik.forward(state)[side]
     rot = np.arccos(np.clip((np.trace(T[:3, :3].T @ Rq) - 1) / 2, -1, 1))
     return np.linalg.norm(q - T[:3, 3]), rot
+
+
+def test_a_requested_orientation_is_normalized():
+    turned = _matrix(Quaternion(x=0.0, y=0.0, z=2.0, w=2.0), Point(x=1.0, y=2.0, z=3.0))     # 90 deg about z
+    np.testing.assert_allclose(turned, [[0, -1, 0, 1], [1, 0, 0, 2], [0, 0, 1, 3], [0, 0, 0, 1]], atol=1e-9)
+
+
+@pytest.mark.parametrize("w", [0.0, float("nan"), float("inf")])
+def test_an_orientation_that_is_no_rotation_is_refused(w):
+    with pytest.raises(RuntimeError, match="is not a rotation"):
+        _matrix(Quaternion(x=0.0, y=0.0, z=0.0, w=w), Point())
 
 
 def test_hand_to_tcp_offset(goal):

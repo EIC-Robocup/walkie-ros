@@ -15,6 +15,7 @@ Parameters: model (MJCF of walkie_description, default mujoco/scene.xml), map_fr
 (virtual_joint, the planar joint of group whole_body), joint_state_timeout (s, 1.0: older joint states fail),
 check_validity (true), validity_timeout (s, 1.0; no answer: the goal is returned unchecked, with a warning).
 """
+import math
 import os
 import threading
 import time
@@ -40,7 +41,10 @@ BASE_FRAME = "base_footprint"
 
 
 def _matrix(q, t):
-    x, y, z, w = q.x, q.y, q.z, q.w
+    norm = math.hypot(q.x, q.y, q.z, q.w)
+    if not 1e-3 < norm < math.inf:
+        raise RuntimeError(f"orientation (x={q.x}, y={q.y}, z={q.z}, w={q.w}) is not a rotation")
+    x, y, z, w = q.x / norm, q.y / norm, q.z / norm, q.w / norm
     T = np.eye(4)
     T[:3, :3] = [[1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
                  [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
