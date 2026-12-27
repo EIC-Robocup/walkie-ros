@@ -125,9 +125,11 @@ Use `map_frame:=odom` for whole-body plans among obstacles. Voxels stay where th
 drive agree to a few centimetres. Two limits remain:
 
 - **Older voxels are off by more.** The camera erases a voxel only when it looks through it and measures something
-  behind it, so voxels beside or behind the robot, and nearer than about 0.5 m, stay. After a long drive back to a
-  place, call `/clear_octomap` while the robot is still in the open. Do not call it in front of furniture: the camera
-  does not see the edge of a table that the robot stands at, and MoveIt would plan the arm through it.
+  behind it, so voxels outside its view stay: beside and behind the robot, and below the view close in front of it.
+  Before going back to a place after a long drive, call `/clear_octomap` while the robot faces it from about 1 m away.
+  MoveIt then knows only what the camera sees again, up to the octomap's `max_range` (1.5 m on the real robot, 2.5 m in
+  MuJoCo). Farther away or turned away, the next plan ignores the furniture. Right at a table, the camera does not see
+  its edge, and MoveIt would plan the arm through it.
 - **`odom` does not notice a base that slips or is held.** It adds up the commanded wheel speeds
   (`open_loop: true` in the controller files), so the plan counts as followed while the base stands still. In `map`
   the localization can show it.

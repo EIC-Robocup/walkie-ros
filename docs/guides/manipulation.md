@@ -479,9 +479,11 @@ backends that publish a 3D sensor. In MuJoCo it reads only the head camera
     the frame under the voxels and leaves them beside the real obstacles.
     `odom` drifts slowly, and the camera erases only the old voxels it looks
     through. Before going back to a place after a long drive, call
-    `/clear_octomap` while the robot is still in the open. Do not call it in
-    front of furniture. The head camera does not see the edge of a table that
-    the robot stands at, and MoveIt would plan the arm through it.
+    `/clear_octomap` while the robot faces it from about 1 m away. MoveIt
+    then knows only what the camera sees again, up to `max_range` (1.5 m on
+    the real robot). Farther away or turned away, the next plan ignores the
+    furniture. Right at a table, the camera does not see its edge, and MoveIt
+    would plan the arm through it.
 
     The octomap reaches the hybrid planners in `/monitored_planning_scene`.
     At 2 cm it grows to several MB as more of the room is seen (about 13 MB/s
