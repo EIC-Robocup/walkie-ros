@@ -111,7 +111,16 @@ pipeline `MonoPi` added to `move_group` and the optimizer started next to it. Wi
 `MonoPi` to make it the default), `rviz_config` (empty: `moveit_only`'s `moveit.rviz`) and
 `move_group_params` (empty; a YAML file merged into `move_group`'s parameters, dicts merged and lists extended,
 for example a scene's extra controllers) and `ignore_arm` (`none`; `left` or `right` leaves a broken arm out of the
-groups, controllers and collision checks of MoveIt and the optimizer, so nothing keeps the robot from hitting it). To run the
+groups, controllers and collision checks of MoveIt and the optimizer, so nothing keeps the robot from hitting it).
+
+With a map frame and the octomap on, it also starts `scripts/ground_filter.py` and points the octomap at its output.
+Whole-body plans check the base against the octomap, and the wheels would otherwise collide with the floor they stand
+on. The filter drops camera points below `ground_filter_z` (`0.10` m above the map's floor) and points within
+`self_margin` of the robot model (empty: `0.10` m on the real robot, else `0.04` m). MoveIt therefore does not see
+obstacles lower than `ground_filter_z`. The input (`point_cloud_topic`) must be an organized cloud, such as the ZED's
+`cloud_registered`; a voxel-filtered cloud does not work.
+
+To run the
 optimizer separately (for example to restart it): `ros2 launch walkie_hybrid_planner hybrid_optimizer.launch.py`
 with `start_optimizer:=false` on the MoveIt launch.
 

@@ -53,6 +53,7 @@ ament_python_install_package(walkie_hybrid_optimizer)
 install(PROGRAMS
   scripts/hybrid_optimizer_server
   examples/chula_demo.py
+  scripts/ground_filter.py
   scripts/ground_truth_localization.py
   DESTINATION lib/${PROJECT_NAME}
 )
@@ -70,10 +71,14 @@ if(BUILD_TESTING)
     pluginlib::pluginlib
     rclcpp::rclcpp
   )
+  find_package(ament_cmake_pytest REQUIRED)
+  # The launch_testing pytest plugins import every test file of the folder. Without PyTorch, test_optimizer.py then
+  # skips this test too, so they are switched off here.
+  ament_add_pytest_test(test_moveit_hybrid_launch test/test_moveit_hybrid_launch.py TIMEOUT 120
+    ENV "PYTEST_ADDOPTS=-p no:launch_testing -p no:launch_ros")
   # needs PyTorch from the package's venv (see README.md); without it the test is not added
   set(_venv_site "${CMAKE_CURRENT_SOURCE_DIR}/.venv/lib/python3.12/site-packages")
   if(EXISTS "${_venv_site}")
-    find_package(ament_cmake_pytest REQUIRED)
     ament_add_pytest_test(test_optimizer test/test_optimizer.py TIMEOUT 300
       APPEND_ENV PYTHONPATH=${_venv_site})
   else()

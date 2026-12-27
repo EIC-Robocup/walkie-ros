@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """
-Prepares the head camera cloud for MoveIt's octomap (MonoPi demo): no floor, no robot, and
-old voxels on the robot erased.
+Prepares the head camera cloud for MoveIt's octomap: no floor, no robot, and old voxels on the robot erased.
+launch/moveit_hybrid.launch.py starts it when MoveIt plans in a map frame.
 
-    in:  /zed_head/zed_node/point_cloud/cloud_registered   (organized, 640 x 360)
-    out: /monopi_demo/head_cloud_filtered                     (head_cloud.point_cloud_topic in config/move_group.yaml)
+    in:  /zed_head/zed_node/point_cloud/cloud_registered   (must be organized; 640 x 360 in MuJoCo)
+    out: /move_group/head_cloud_filtered                   (the launch file sets it as head_cloud.point_cloud_topic)
+
+The floor has to go because whole-body plans check the base against the octomap: a floor voxel is 3 cm high, and the
+wheels stand in it.
 
 MoveIt's PointCloudOctomapUpdater has a built-in robot filter that does two things with each point:
   - a point inside its robot mask erases the voxel there and frees the cells between it and the camera;
@@ -82,7 +85,7 @@ class GroundFilter(Node):
     def __init__(self):
         super().__init__("ground_filter")
         p = lambda n, d: self.declare_parameter(n, d).value  # noqa: E731
-        self.min_z = p("min_z", 0.25)
+        self.min_z = p("min_z", 0.10)
         self.max_range = p("max_range", 5.0)       # farther points (no-hit, ~110 m) are left alone
         self.margin = p("self_margin", 0.04)
         self.step = p("step", 8)                   # every step-th pixel in both directions
@@ -103,7 +106,7 @@ class GroundFilter(Node):
             self.links[link] = (c, r, inside)
         self.tf = Buffer()
         self.listener = TransformListener(self.tf, self)      # its callbacks run in a second executor thread
-        self.pub = self.create_publisher(PointCloud2, p("output", "/monopi_demo/head_cloud_filtered"), 5)
+        self.pub = self.create_publisher(PointCloud2, p("output", "/move_group/head_cloud_filtered"), 5)
         self.create_subscription(PointCloud2, p("input", "/zed_head/zed_node/point_cloud/cloud_registered"),
                                  self.on_cloud, qos_profile_sensor_data)
         self.count = 0

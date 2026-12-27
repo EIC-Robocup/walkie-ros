@@ -14,6 +14,10 @@ preselects it); rviz_config (default: moveit_only's moveit.rviz) is RViz's displ
 (default none) is a YAML file merged into move_group's parameters (dicts merged, lists extended), for example a
 scene's extra controllers; ignore_arm (none, left or right) leaves a broken arm out of everything: no groups, no
 controllers, no collision checks (MoveIt and optimizer). Nothing then keeps the robot from hitting that arm.
+
+With a map frame the base is part of the whole_body* plans, and MoveIt checks it against the octomap. The head camera
+sees the floor, so the wheels would collide with it wherever they stand. scripts/ground_filter.py therefore takes the
+floor (below ground_filter_z) and the robot (within self_margin) out of the camera cloud first.
 """
 import copy
 import importlib.util
@@ -31,6 +35,7 @@ from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 
 PIPELINE = "MonoPi"
+FILTERED_CLOUD = "/move_group/head_cloud_filtered"
 
 
 def add_pipeline(params: dict) -> bool:
@@ -121,6 +126,19 @@ def add_whole_body_poses(params: dict) -> None:
     params["robot_description_semantic"] = ET.tostring(robot, encoding="unicode")
 
 
+def use_filtered_cloud(params: dict) -> bool:
+    """Makes move_group's octomap read ground_filter.py's cloud, if the octomap is on and kept in a map frame."""
+    if not isinstance(params.get("head_cloud"), dict) or params.get("octomap_frame") in (None, "base_link"):
+        return False
+    params["head_cloud"].update({
+        "point_cloud_topic": FILTERED_CLOUD,
+        "point_subsample": 1,       # ground_filter.py already keeps only every 8th pixel in both directions
+        "padding_offset": 0.04,     # MoveIt's robot mask; obstacles closer than this to an arm are not seen
+        "max_update_rate": 0.0,     # no limit: the camera sends 5 images/s, and a limit of 5 skips some of them
+    })
+    return True
+
+
 def _optimizer(context):
     arguments = {"device": LaunchConfiguration("optimizer_device")}
     side = LaunchConfiguration("ignore_arm").perform(context)
@@ -147,9 +165,25 @@ def generate_launch_description():
     make_nodes = module._make_nodes
     added = []
     launch_context = {}
+    filters = []
 
     def arg(name):
         return launch_context["ctx"].perform_substitution(LaunchConfiguration(name))
+
+    def ground_filter(move_group_params):
+        real = arg("hardware_type") == "real_robot"
+        params = {
+            "use_sim_time": move_group_params["use_sim_time"],
+            "fixed_frame": move_group_params["octomap_frame"],
+            "min_z": float(arg("ground_filter_z")),
+            "self_margin": float(arg("self_margin") or (0.10 if real else 0.04)),
+            "optical_axes": not real,       # the real ZED's cloud has body axes
+            "output": FILTERED_CLOUD,
+        }
+        if arg("point_cloud_topic"):
+            params["input"] = arg("point_cloud_topic")
+        return make_node(package="walkie_hybrid_planner", executable="ground_filter.py", output="screen",
+                         parameters=[params], respawn=True, respawn_delay=1.0)
 
     def node(*args, **kwargs):
         # move_group (and RViz, which gets the same dict) see the extra pipeline
@@ -161,6 +195,8 @@ def generate_launch_description():
                         ignore_arm(p, arg("ignore_arm"))
                     add_whole_body_poses(p)
                     p["default_planning_pipeline"] = arg("default_pipeline")
+                    if use_filtered_cloud(p):
+                        filters.append(ground_filter(p))
                     if arg("move_group_params"):
                         with open(arg("move_group_params")) as f:
                             merge_params(p, yaml.safe_load(f) or {})
@@ -175,7 +211,7 @@ def generate_launch_description():
 
     def nodes_with_context(context, *args, **kwargs):
         launch_context["ctx"] = context
-        return make_nodes(context, *args, **kwargs)
+        return make_nodes(context, *args, **kwargs) + filters
 
     module.Node = node
     module._make_nodes = nodes_with_context
@@ -191,6 +227,12 @@ def generate_launch_description():
                               description="RViz config file (empty: moveit_only's moveit.rviz)"),
         DeclareLaunchArgument("move_group_params", default_value="",
                               description="YAML file merged into move_group's parameters (empty: none)"),
+        DeclareLaunchArgument("ground_filter_z", default_value="0.10",
+                              description="with a map frame: camera points below this height [m] are dropped before "
+                                          "the octomap"),
+        DeclareLaunchArgument("self_margin", default_value="",
+                              description="with a map frame: camera points this close [m] to the robot model are the "
+                                          "robot itself, not obstacles (empty: 0.10 on the real robot, else 0.04)"),
     ]
     extra_args.append(DeclareLaunchArgument("ignore_arm", default_value="none", choices=["none", "left", "right"],
                                             description="leave this (broken) arm out of planning, collision checks "

@@ -466,6 +466,12 @@ backends that publish a 3D sensor. In MuJoCo it reads only the head camera
     not drop the 110 m no-hit pixels and marks them as obstacles. The head
     3D lidar is not used for the octomap.
 
+    `walkie_hybrid_planner`'s `moveit_hybrid.launch.py` changes this when a
+    map frame is set: its `ground_filter.py` first removes the floor (below
+    `ground_filter_z`, default 0.10 m) and the robot from the cloud, and the
+    octomap reads the result from `/move_group/head_cloud_filtered`. Without
+    it, whole-body goals fail because the wheels touch the floor voxels.
+
     The octomap reaches the hybrid planners in `/monitored_planning_scene`.
     At 2 cm it grows to several MB as more of the room is seen (about 13 MB/s
     in the Chula room), which is fine on one machine. Raise
@@ -866,7 +872,7 @@ default pipeline. The real-robot steps are in
 | `moveit_demo.launch.py` does not start the MuJoCo simulator (`mujoco_ros2_control`) | `moveit_demo.launch.py` starts no `ros2_control_node`. The spawners have no timeout and wait forever | Start `nav_mujoco_omnibot.launch.py` or `mujoco_omnibot.launch.py` in `robot_bringup` ([MuJoCo Simulation: Run with ROS 2](simulation-mujoco.md#run-with-ros-2)), then `moveit_only.launch.py hardware_type:=mujoco` |
 | After a failed replan, `hybrid_planning_container` exits (`terminate called ... invalid transition from state ABORTED`) | The goal is aborted with `Global planner failed to find a solution`. The launch file restarts the container; for about 2 s `/run_hybrid_planning` is not available | Send the goal again after the restart |
 | The hybrid local planner checks each waypoint with the base where it was at planning time | While Nav2 drives the base during an arm motion, the path check uses the old base pose; only obstacles near that pose stop the arms | Keep base and arm motions short, or replan after the base moves |
-| The MuJoCo head camera's depth image (`mujoco_ros2_control` 0.1.2 `CameraPlugin`) is about 15 % short: at 1 to 4 m, floor pixels read 0.85 of the true depth. MuJoCo's own renderer is correct at the same pose | The octomap marks the floor as a layer at about z = 0.17 m, and every obstacle appears closer to the camera than it is | None yet. Whole-body plans ignore the octomap for the base links. Phantom voxels stay in the free space in front of what the camera saw; when the robot moves into it, plans fail on `<octomap>` vs an `openarm_*` link. `ros2 service call /clear_octomap std_srvs/srv/Empty` removes them |
+| The MuJoCo head camera's depth image (`mujoco_ros2_control` 0.1.2 `CameraPlugin`) is about 15 % short: at 1 to 4 m, floor pixels read 0.85 of the true depth. MuJoCo's own renderer is correct at the same pose | The octomap marks the floor as a layer at about z = 0.17 m, and every obstacle appears closer to the camera than it is | None yet. If whole-body goals fail with a wheel in collision with `<octomap>`, start `moveit_hybrid.launch.py` with `ground_filter_z:=0.25`, which also removes this layer (the default 0.10 m removes only a floor at its true height). Phantom voxels stay in the free space in front of what the camera saw; when the robot moves into it, plans fail on `<octomap>` vs an `openarm_*` link. `ros2 service call /clear_octomap std_srvs/srv/Empty` removes them |
 | A whole-body goal ends with the base on target in TF, then AMCL corrects `map -> odom` | The base and hands end a few centimetres (up to about 10 cm) from the planned map pose after AMCL's next update | Execute again from the corrected pose |
 | The description has no `isaac` ros2_control block | With `hardware_type:=isaac` the URDF has no hardware, so no controller starts | None in this repository |
 | `moveit_demo_with_commander.launch.py` passes xacro arguments the description does not declare, and has no `right_joint2_fixed` | With `hardware_type:=real_robot` both arms stay mock, and `right_joint2_fixed` cannot be set | Use `moveit_demo.launch.py` plus `commander.launch.py` |

@@ -17,7 +17,6 @@ from launch.actions import (DeclareLaunchArgument, ExecuteProcess, GroupAction, 
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
-from launch_ros.parameter_descriptions import ParameterValue
 from robot_bringup import mujoco_launch, world_loader
 from walkie_monopi_demo import real_meshes
 
@@ -64,19 +63,15 @@ def generate_launch_description():
             # RViz starts on group right_arm_lift (has IK, has controllers) with MonoPi preselected
             "rviz_config": os.path.join(SHARE, "rviz", "monopi_demo.rviz"),
             "default_pipeline": LaunchConfiguration("default_pipeline"),
-            # octomap and base speed limits of this scene
+            # base speed limits of this scene
             "move_group_params": os.path.join(SHARE, "config", "move_group.yaml"),
+            "ground_filter_z": LaunchConfiguration("ground_filter_z"),
         }.items(),
     )
     # hand and base markers; right-click -> Plan & Execute
     hand_teleop = Node(package="walkie_monopi_demo", executable="hand_teleop.py",
                        parameters=[{"use_sim_time": True, "pipeline": LaunchConfiguration("default_pipeline")}],
                        output="screen")
-    # floor and robot removed from the camera cloud before the octomap
-    ground_filter = Node(package="walkie_monopi_demo", executable="ground_filter.py",
-                         parameters=[{"use_sim_time": True,
-                                      "min_z": ParameterValue(LaunchConfiguration("ground_filter_z"), value_type=float)}],
-                         output="screen")
     # head camera down onto the table (head_servo_joint: positive = down; 0 = ~9 deg below horizontal)
     head_tilt = ExecuteProcess(
         cmd=["ros2", "topic", "pub", "-w", "1", "-t", "5", "-r", "2", "/head_servo_controller/commands",
@@ -98,7 +93,6 @@ def generate_launch_description():
                               description="MuJoCo draws the robot with the real robot's meshes; false: low-poly, lighter to draw"),
         OpaqueFunction(function=_simulation),
         localization,
-        ground_filter,
         TimerAction(period=5.0, actions=[head_tilt]),
         TimerAction(period=LaunchConfiguration("start_delay"),
                     actions=[GroupAction([moveit], scoped=True, forwarding=True), hand_teleop]),

@@ -78,15 +78,13 @@ def _nodes(context):
                 "rviz_config": _rviz_config(arms),
                 "ignore_arm": {"both": "none", "right": "left", "left": "right"}[arms],
                 "move_group_params": _move_group_params(speed),
+                "ground_filter_z": arg("ground_filter_z"),
+                "self_margin": arg("self_margin"),
             }.items(),
         ),
         Node(package="walkie_monopi_demo", executable="hand_teleop.py", output="screen",
              parameters=[{"map_frame": frame, "arms": arms, "pipeline": arg("default_pipeline"),
                           "auto_unstick": False, "check_motors": arg("check_motors").lower() == "true"}]),
-        # floor and robot removed from the ZED cloud (body axes, unlike the simulated one) before the octomap
-        Node(package="walkie_monopi_demo", executable="ground_filter.py", output="screen",
-             parameters=[{"fixed_frame": frame, "min_z": float(arg("ground_filter_z")),
-                          "self_margin": float(arg("self_margin")), "optical_axes": False}]),
     ]
 
 
