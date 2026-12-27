@@ -17,14 +17,15 @@ clear message, and remove the old test that did not test this robot.
 - **Result:** 109 tests in three files. Two [known issues](#known-issues) remain. Update
   2026-10-16: 112, with three tests for the head 3D lidar ([2.8](08-3d-lidar.md)).
   Update 2026-11-05: 120, with eight tests for mesh file names
-  ([(g)](#g-mesh-geoms-load-the-urdf-mesh-files)).
+  ([(h)](#h-mesh-geoms-load-the-urdf-mesh-files)). Update 2026-12-27: 122, with two tests
+  for the simulated hand ([(g)](#g-a-closed-hand-keeps-what-it-holds)).
 
 ## Which tests were added { #overview }
 
 | File | Package | Build first | Tests |
 | --- | --- | --- | --- |
 | `description/test/test_description.py` | `walkie_description` | Yes | 76 |
-| `description/test/test_mjcf.py` | `walkie_description` | No | 34 (26 before the mesh file name tests, 23 before the head 3D lidar) |
+| `description/test/test_mjcf.py` | `walkie_description` | No | 36 (34 before the hold tests, 26 before the mesh file name tests, 23 before the head 3D lidar) |
 | `manipulate/openarm_bimanual_moveit_config/test/test_srdf_urdf_contract.py` | `openarm_bimanual_moveit_config` | Yes | 10 |
 
 The counts are what `pytest --collect-only` reports for each file. `test_pep257.py` in
@@ -278,7 +279,23 @@ props. [2.3 Collisions](03-collisions.md) explains the classes.
     | `test_collision_classes_by_bitmask` | BASE and BODY geoms collide with nothing in the world (FURN, OBJ, FLOOR); ARM and GRIP geoms collide with FURN, OBJ and all robot classes; every colliding robot geom is in exactly one class |
     | `test_collision_classes_in_contact` | Adds props to the scene: a FURN box inside the base is ignored; a FURN box at the left hand and an OBJ box at the right hand do touch; an OBJ box rests on the floor |
 
-### (g) Mesh geoms load the URDF mesh files { #g-mesh-geoms-load-the-urdf-mesh-files }
+### (g) A closed hand keeps what it holds
+
+Added 2026-12-27. The right hand closes on the water bottle of the `chula_pat14_6` world and
+holds its weight for 40 s, about a carry across the room. As first generated, the hand
+pushed the bottle 20 mm aside and could lose it on the way;
+[2.1](01-model-generation.md#joints) explains the two settings that fixed this.
+
+??? info "What the hold test checks"
+    | Test | What it checks | Tolerance |
+    | --- | --- | --- |
+    | `test_closed_hand_holds_a_bottle[0.0]`, `[0.033]` | The bottle, taken at its centre and just below its shoulder, stays between the fingers when they close, and both fingers read the same | 3 mm |
+    | | The bottle's place in the hand after 40 s (measured: 27 mm and 6 mm; 72 mm in one case without the no-slip passes) | 50 mm |
+
+    The arm is held without gravity, and the weight acts on the bottle as a force. Sensors are
+    switched off, because the lidar rays would take most of the test's time.
+
+### (h) Mesh geoms load the URDF mesh files { #h-mesh-geoms-load-the-urdf-mesh-files }
 
 Added 2026-11-05. MuJoCo's URDF importer names each mesh after its file name, without
 directory and extension, and silently reuses a mesh that has the same name and scale.

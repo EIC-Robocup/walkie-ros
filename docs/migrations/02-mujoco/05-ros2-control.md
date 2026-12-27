@@ -220,10 +220,13 @@ follow.
 
     ```xml
     <equality>
-      <joint name="openarm_left_finger_joint2_mimic" joint1="openarm_left_finger_joint2" joint2="openarm_left_finger_joint1"/>
-      <joint name="openarm_right_finger_joint2_mimic" joint1="openarm_right_finger_joint2" joint2="openarm_right_finger_joint1"/>
+      <joint name="openarm_left_finger_joint2_mimic" joint1="openarm_left_finger_joint2" joint2="openarm_left_finger_joint1" solref="0.004" solimp="0.99 0.999 0.0001"/>
+      <joint name="openarm_right_finger_joint2_mimic" joint1="openarm_right_finger_joint2" joint2="openarm_right_finger_joint1" solref="0.004" solimp="0.99 0.999 0.0001"/>
     </equality>
     ```
+
+    `solref` and `solimp` make the constraint stiff. [2.1](01-model-generation.md#joints)
+    explains why.
 
     `test_description.py` checks that no mimic joint is declared in the `mujoco` block.
     `test_mjcf.py` also checks that mimic joints have no actuator and that each one has

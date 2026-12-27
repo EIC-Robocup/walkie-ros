@@ -99,6 +99,7 @@ model `walkie`. The key settings:
   0.002 s step.
 - Elliptic friction cones follow Coulomb friction more closely, which matters for the
   direction-dependent wheel friction.
+- Five no-slip passes after each step keep a held object from sliding out of the hand.
 
 Right after the import, the script checks that every mesh geom loads the mesh file and scale
 that the URDF names for it, and stops with an error that lists the files otherwise. The
@@ -122,7 +123,7 @@ load as one. Give each mesh file its own file name, for example with a `_collisi
     The check compares, per link and per visual or collision kind, the files and scales in
     the prepared URDF with what the imported geoms load. Paths are normalized first, so
     `a/./part.stl` and `a/part.stl` count as one file. See
-    [2.6 Tests](06-tests.md#g-mesh-geoms-load-the-urdf-mesh-files).
+    [2.6 Tests](06-tests.md#h-mesh-geoms-load-the-urdf-mesh-files).
 
 ??? info "All compiler and solver settings, with reasons"
     | Setting | Value | Reason |
@@ -133,13 +134,14 @@ load as one. Give each mesh file its own file name, for example with a `_collisi
     | `option.timestep` | 0.002 s | MuJoCo's default step. |
     | `option.integrator` | `implicitfast` | Treats joint damping and velocity-actuator gains implicitly. This keeps the stiff lift damping and the velocity-driven wheels stable at a 2 ms step. |
     | `option.cone` | `elliptic` | Elliptic friction cones follow the Coulomb friction model more closely than the default pyramidal cones. The wheel friction depends on direction, so this matters. |
+    | `option.noslip_iterations` | 5 | MuJoCo's friction is soft, so a held object slides slowly through the fingers. In a hand model alone, the simulated water bottle fell out within 40 s in 5 of 6 grasps just below its shoulder, and in none with five passes. One or two passes still lost some. The passes raise the physics cost in the `chula_pat14_6` world from 0.11 to 0.15 CPU seconds per simulated second. |
 
     In the written file the options appear as follows. The timestep is not written because
     0.002 s is the default.
 
     ```xml
     <compiler angle="radian" meshdir="../"/>
-    <option integrator="implicitfast" cone="elliptic"/>
+    <option integrator="implicitfast" cone="elliptic" noslip_iterations="5"/>
     ```
 
 ## Step 4: The MuJoCo overlay
@@ -202,7 +204,8 @@ CAD data in the script and in the header of `walkie.xml`. The URDF itself is not
 - **Other movable joints:** added rotor inertia (`armature`) keeps the light arm links stable
   at a 2 ms step.
 - **Lift:** damping and force range from the lift drive estimates (see [Actuators](#actuators)).
-- **Mimic joints:** the URDF `<mimic>` becomes a joint equality named `<follower>_mimic`.
+- **Mimic joints:** the URDF `<mimic>` becomes a stiff joint equality named
+  `<follower>_mimic`, so a closing hand keeps the object centred.
 
 ??? info "Joint values and why"
     | Joints | Settings |
@@ -210,7 +213,7 @@ CAD data in the script and in the header of `walkie.xml`. The URDF itself is not
     | Four wheel joints | `damping` 0.001, `frictionloss` 0, `armature` 0.01 |
     | All other movable joints except mimic joints | `armature` 0.01 |
     | `lift_joint` | `damping` 6000 N s/m, `actuatorfrcrange` ±600 N |
-    | Mimic joints | Joint equality named `<follower>_mimic` |
+    | Mimic joints | Joint equality named `<follower>_mimic`, `solref` 0.004 1, `solimp` 0.99 0.999 0.0001 |
 
     - The Gazebo wheel values (`damping="5.0" friction="0.5"`) would eat about 22 % of the
       commanded speed. See [2.2 Omni Wheels](02-omni-wheels.md).
@@ -218,6 +221,10 @@ CAD data in the script and in the header of `walkie.xml`. The URDF itself is not
       step with stiff position gains.
     - The URDF `<mimic>` of `openarm_*_finger_joint2` becomes an equality constraint, for
       example `openarm_left_finger_joint2_mimic`.
+    - Only `openarm_*_finger_joint1` has an actuator. With MuJoCo's soft default equality, it
+      pushed a held bottle 20 mm aside and the other finger to 54 mm, past its 44 mm limit.
+      With the values above, the bottle stays within 1 mm of the centre and both fingers read
+      the same.
 
 ### Actuators
 
