@@ -234,7 +234,7 @@ expose them.
 | Parameter | Default | Meaning |
 | --- | --- | --- |
 | `planner_id` | `RRTConnect` | OMPL planner for the arm groups |
-| `whole_body_planner_id` | `RRTConnectWholeBody` | OMPL planner for the `whole_body*` groups: RRTConnect with longer steps, for fewer detours |
+| `whole_body_planner_id` | `RRTConnectWholeBody` | OMPL planner for the `whole_body*` groups: RRTConnect with a capped step length, for fewer detours |
 | `arm_planning_time` | `5.0` | Planning time per request, in seconds |
 | `max_velocity_scaling_factor` | `0.5` from `config/joint_limits.yaml` | Velocity scaling for the arm groups, in (0, 1]. Applies to the next plan |
 | `max_acceleration_scaling_factor` | `0.3` from `config/joint_limits.yaml` | Acceleration scaling for the arm groups, in (0, 1]. Applies to the next plan |
@@ -473,6 +473,10 @@ backends that publish a 3D sensor. In MuJoCo it reads only the head camera
     `ground_filter_z`, default 0.10 m) and the robot from the cloud, and the
     octomap reads the result from `/move_group/head_cloud_filtered`. Without
     it, whole-body goals fail because the wheels touch the floor voxels.
+    Its `octomap_shift_guard.py` calls `/clear_octomap` when the localization
+    has corrected `map` -> `odom` by more than 5 cm (at arm's length) since the
+    last clear. Old voxels would otherwise stay as obstacles that are not
+    there. Obstacles the camera does not see at that moment are forgotten.
 
     The octomap reaches the hybrid planners in `/monitored_planning_scene`.
     At 2 cm it grows to several MB as more of the room is seen (about 13 MB/s
