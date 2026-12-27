@@ -11,7 +11,7 @@ import sys
 import time
 import unittest
 
-from action_msgs.msg import GoalStatus
+from action_msgs.msg import GoalStatus, GoalStatusArray
 from geometry_msgs.msg import Pose, PoseStamped
 from launch import LaunchDescription
 import launch_testing
@@ -20,6 +20,7 @@ from moveit_msgs.srv import ApplyPlanningScene, GetStateValidity
 from my_robot_interfaces.action import GoToBimanualPose, GoToHome, GoToPose, SetJointPosition
 import pytest
 import rclpy
+from rclpy.qos import qos_profile_action_status_default
 from shape_msgs.msg import SolidPrimitive
 from std_srvs.srv import Trigger
 from walkie_hybrid_planner.srv import SolveIK
@@ -231,6 +232,28 @@ class TestWholeBody(unittest.TestCase):
         self.assert_canceled(handle)
         self.assert_base_stands()
         self.assertLess(math.hypot(*self.base()[:2]), 0.01)
+
+    def test_a_cancel_during_the_goal_ik_ends_the_goal_without_planning(self):
+        requests = set()
+        status = self.client.node.create_subscription(
+            GoalStatusArray, '/move_action/_action/status',
+            lambda message: requests.update(bytes(s.goal_info.goal_id.uuid) for s in message.status_list),
+            qos_profile_action_status_default)
+        self.addCleanup(self.client.node.destroy_subscription, status)
+        self.addCleanup(self.validity.release)
+        self.assertTrue(self.client.run(self.client.go_to_pose, side_grasp(NEAR)).success)
+        self.assertTrue(harness.wait_until(lambda: requests, 5.0), 'The plan request was not seen')
+        before = set(requests)
+        self.validity.hold_next(
+            lambda request: request.robot_state.multi_dof_joint_state.header.frame_id == '')
+        handle = self.client.send(self.client.go_to_pose, far_goal())
+        self.assertTrue(handle.accepted)
+        self.assertTrue(self.validity.wait_held(60.0), 'The goal IK did not check its goal')
+        self.client.wait(handle.cancel_goal_async(), 10.0)
+        self.validity.release()
+        self.assert_canceled(handle)
+        time.sleep(0.5)
+        self.assertEqual(requests, before, 'The commander planned for a canceled goal')
 
     def test_goals_the_groups_cannot_take_are_rejected(self):
         for goal in (far_goal(group_name='whole_body_both_arms'), far_goal(cartesian_path=True)):

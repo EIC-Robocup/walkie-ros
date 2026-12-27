@@ -1234,11 +1234,13 @@ public:
     // Plan to the group's current joint target. With use_monopi the request names pipeline monopi_pipeline_
     // (whose plugin falls back to OMPL by itself); the pipeline id is reset afterwards.
     // move_group rejects a path that hits something once it is timed, and another try often passes. Its error
-    // code is the same as for finding no path, so every goal gets a second try, and more while the planning
-    // time lasts: a whole_body* group fails in a fraction of a second, an arm group takes all of it.
-    bool planJointGoal(std::shared_ptr<MoveGroupInterface> group, MoveGroupInterface::Plan & plan)
+    // code is the same as for finding no path, so a goal gets more tries while the planning time lasts, and a
+    // whole_body* group at least two. An arm group without the base takes all of that time to fail once.
+    // No further try once `canceled` says that the goal was canceled.
+    bool planJointGoal(std::shared_ptr<MoveGroupInterface> group, MoveGroupInterface::Plan & plan,
+                       const std::function<bool()> & canceled)
     {
-        constexpr int kMinTries = 2;
+        const int min_tries = movesBase(group->getName()) ? 2 : 1;
         constexpr int kMaxTries = 10;      // a start in collision fails at once, every time
         const bool monopi = useMonoPi();
         const auto start = std::chrono::steady_clock::now();
@@ -1249,8 +1251,8 @@ public:
         do {
             ok = group->plan(plan) == moveit::core::MoveItErrorCode::SUCCESS;
             ++tries;
-        } while (!ok && tries < kMaxTries
-                 && (tries < kMinTries || std::chrono::steady_clock::now() - start < budget));
+        } while (!ok && !canceled() && tries < kMaxTries
+                 && (tries < min_tries || std::chrono::steady_clock::now() - start < budget));
         if (monopi) group->setPlanningPipelineId("");
         RCLCPP_INFO(node_->get_logger(), "[%s] %s plan %s after %d %s", group->getName().c_str(),
                     monopi ? monopi_pipeline_.c_str() : "default", ok ? "found" : "failed", tries,
@@ -1350,14 +1352,14 @@ public:
         return true;
     }
 
-    bool planToIkGoal(const IkGoal & goal, MoveGroupInterface::Plan & plan)
+    bool planToIkGoal(const IkGoal & goal, MoveGroupInterface::Plan & plan, const std::function<bool()> & canceled)
     {
         if (movesBase(goal.group_name) ? !setWholeBodyTarget(goal.group, goal.joints)
                                        : !goal.group->setJointValueTarget(goal.joints))
             return false;
         // The joints are the solution for the hand's pose; 0.02 rad on each would leave the hand 2 cm off.
         goal.group->setGoalJointTolerance(1e-3);
-        return planJointGoal(goal.group, plan);
+        return planJointGoal(goal.group, plan, canceled);
     }
 
     // Plan to poses that only the MonoPi goal IK can solve: a whole_body* group, or both hands.
@@ -1367,11 +1369,12 @@ public:
     // resort, again without the base first.
     bool planIkGoal(std::shared_ptr<MoveGroupInterface> group, const std::string & group_name,
                     const std::vector<std::string> & links,
-                    const std::vector<geometry_msgs::msg::PoseStamped> & poses, MoveGroupInterface::Plan & plan)
+                    const std::vector<geometry_msgs::msg::PoseStamped> & poses, MoveGroupInterface::Plan & plan,
+                    const std::function<bool()> & canceled)
     {
         if (!movesBase(group_name)) {
             const auto goal = monopiGoal(group, group_name, links, poses, 0.0);
-            return goal && planToIkGoal(*goal, plan);
+            return goal && !canceled() && planToIkGoal(*goal, plan, canceled);
         }
         const double margin = node_->get_parameter("reach_margin").as_double();
         const std::string arms = withoutBase(group_name);
@@ -1380,16 +1383,19 @@ public:
         std::vector<IkGoal> stretched;
         for (const auto & [candidate, name] : {std::pair{arms_group, arms}, std::pair{group, group_name}}) {
             const auto goal = monopiGoal(candidate, name, links, poses, margin);
+            if (canceled()) return false;
             if (!goal) continue;
             if (goal->reach < margin) {
                 stretched.push_back(*goal);
-            } else if (planToIkGoal(*goal, plan)) {
+            } else if (planToIkGoal(*goal, plan, canceled)) {
                 RCLCPP_INFO(node_->get_logger(), "[%s] planned with %s", group_name.c_str(), name.c_str());
                 return true;
             }
+            if (canceled()) return false;
         }
         for (const auto & goal : stretched) {
-            if (!planToIkGoal(goal, plan)) continue;
+            if (canceled()) return false;
+            if (!planToIkGoal(goal, plan, canceled)) continue;
             RCLCPP_WARN(node_->get_logger(), "[%s] planned with %s, but the hands can only go on for %.2f m",
                         group_name.c_str(), goal.group_name.c_str(), goal.reach);
             return true;
@@ -1403,15 +1409,16 @@ public:
     // have no kinematics plugin, so they plan to the MonoPi IK goal or fail.
     bool planPoseGoal(std::shared_ptr<MoveGroupInterface> group, const std::string & group_name,
                       const std::string & frame, const geometry_msgs::msg::Pose & target,
-                      MoveGroupInterface::Plan & plan)
+                      MoveGroupInterface::Plan & plan, const std::function<bool()> & canceled)
     {
         geometry_msgs::msg::PoseStamped pose;
         pose.header.frame_id = frame;
         pose.pose = target;
         const std::string link = group->getEndEffectorLink();
-        if (movesBase(group_name)) return planIkGoal(group, group_name, {link}, {pose}, plan);
+        if (movesBase(group_name)) return planIkGoal(group, group_name, {link}, {pose}, plan, canceled);
         if (useMonoPi() && !link.empty()) {
-            if (planIkGoal(group, group_name, {link}, {pose}, plan)) return true;
+            if (planIkGoal(group, group_name, {link}, {pose}, plan, canceled)) return true;
+            if (canceled()) return false;
             RCLCPP_WARN(node_->get_logger(), "[%s] no plan to a MonoPi IK goal; planning the pose target "
                         "with the default pipeline", group_name.c_str());
         }
@@ -1982,7 +1989,8 @@ public:
                 }
             }
         } else {
-            plan_success = planPoseGoal(group, goal->group_name, frame, target_pose, plan);
+            plan_success = planPoseGoal(group, goal->group_name, frame, target_pose, plan,
+                                        [&] { return goal_handle->is_canceling(); });
         }
 
         if (goal_handle->is_canceling()) {
@@ -2125,7 +2133,8 @@ public:
         if (!plan_success) {
             if (goal->cartesian_path)
                 RCLCPP_WARN(node_->get_logger(), "Cartesian failed. Falling back to PTP.");
-            plan_success = planPoseGoal(group, goal->group_name, target_frame, target_pose, plan);
+            plan_success = planPoseGoal(group, goal->group_name, target_frame, target_pose, plan,
+                                        [&] { return goal_handle->is_canceling(); });
             using_cartesian_result = false;
         }
 
@@ -2239,7 +2248,8 @@ public:
                             fraction * 100.0);
             }
         } else {
-            plan_success = planPoseGoal(group, goal->group_name, frame, target_pose, plan);
+            plan_success = planPoseGoal(group, goal->group_name, frame, target_pose, plan,
+                                        [&] { return goal_handle->is_canceling(); });
         }
 
         if (goal_handle->is_canceling()) {
@@ -2316,7 +2326,7 @@ public:
         MoveGroupInterface::Plan plan;
         const bool plan_success = planIkGoal(
             group, goal->group_name, {left_arm_->getEndEffectorLink(), right_arm_->getEndEffectorLink()},
-            {goal->left_pose, goal->right_pose}, plan);
+            {goal->left_pose, goal->right_pose}, plan, [&] { return goal_handle->is_canceling(); });
 
         if (goal_handle->is_canceling()) {
             result->success = false; result->status = "Canceled";
@@ -2513,7 +2523,7 @@ public:
         }
 
         MoveGroupInterface::Plan plan;
-        bool plan_success = planJointGoal(group, plan);
+        bool plan_success = planJointGoal(group, plan, [&] { return goal_handle->is_canceling(); });
 
         if (goal_handle->is_canceling()) {
             result->success = false;
@@ -2614,7 +2624,7 @@ public:
         }
 
         MoveGroupInterface::Plan plan;
-        bool plan_success = target_set && planJointGoal(group, plan);
+        bool plan_success = target_set && planJointGoal(group, plan, [&] { return goal_handle->is_canceling(); });
 
         if (goal_handle->is_canceling()) {
             result->success = false; result->status = "Canceled";
