@@ -120,6 +120,12 @@ on. The filter drops camera points below `ground_filter_z` (`0.10` m above the m
 obstacles lower than `ground_filter_z`. The input (`point_cloud_topic`) must be an organized cloud, such as the ZED's
 `cloud_registered`; a voxel-filtered cloud does not work.
 
+With a map frame other than `odom` it starts `scripts/octomap_shift_guard.py` too. Voxels stay where they were written
+in the map, so a localization correction leaves them behind as obstacles that are not there. The node adds up the
+corrections of `map` -> `odom` since the last clear, and calls `/clear_octomap` when they move things at arm's length
+by more than `max_shift` (`0.05` m). MoveIt then forgets the obstacles that the camera does not see at that moment.
+Wheel slip that the localization does not correct is not noticed.
+
 To run the
 optimizer separately (for example to restart it): `ros2 launch walkie_hybrid_planner hybrid_optimizer.launch.py`
 with `start_optimizer:=false` on the MoveIt launch.

@@ -55,6 +55,7 @@ install(PROGRAMS
   examples/chula_demo.py
   scripts/ground_filter.py
   scripts/ground_truth_localization.py
+  scripts/octomap_shift_guard.py
   DESTINATION lib/${PROJECT_NAME}
 )
 install(DIRECTORY config launch DESTINATION share/${PROJECT_NAME})
@@ -75,6 +76,8 @@ if(BUILD_TESTING)
   # The launch_testing pytest plugins import every test file of the folder. Without PyTorch, test_optimizer.py then
   # skips this test too, so they are switched off here.
   ament_add_pytest_test(test_moveit_hybrid_launch test/test_moveit_hybrid_launch.py TIMEOUT 120
+    ENV "PYTEST_ADDOPTS=-p no:launch_testing -p no:launch_ros")
+  ament_add_pytest_test(test_octomap_shift_guard test/test_octomap_shift_guard.py TIMEOUT 60
     ENV "PYTEST_ADDOPTS=-p no:launch_testing -p no:launch_ros")
   # needs PyTorch from the package's venv (see README.md); without it the test is not added
   set(_venv_site "${CMAKE_CURRENT_SOURCE_DIR}/.venv/lib/python3.12/site-packages")
