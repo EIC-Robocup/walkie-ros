@@ -81,7 +81,7 @@ the base where you put it until **Reset to current**.
 
 | Right-click menu | What it does |
 |---|---|
-| Plan & Execute | Plans to the goal and runs it. Refuses orange and red goals |
+| Plan & Execute | Plans to the goal and runs it. Refuses orange and red goals, and stops if something gets in the way |
 | Plan only | Plans without moving. RViz loops the path. Dragging a marker, changing the mode or Reset drops the plan |
 | Execute plan | Runs the path of the last Plan only. Refuses if the robot has moved since or something is in the way now, and stops if something gets in the way |
 | Reset to current | Puts the markers back on the robot |

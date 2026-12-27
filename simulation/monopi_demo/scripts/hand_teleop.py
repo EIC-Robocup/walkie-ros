@@ -23,7 +23,7 @@ Right-click any marker (the sphere / the disc) for the menu:
 
     Plan & Execute         solve the IK again from the robot's state now, plan with MonoPi, execute
                            (group: <side>_arm_lift for one hand, both_arms_lift for two, whole_body when the
-                           base moves)
+                           base moves); stopped when something gets in the way
     Plan only              the same without moving: RViz loops the planned path
     Execute plan           run the path of the last Plan only. Refused when the robot has moved since, or when
                            something is in the way now; stopped when something gets in the way
@@ -516,23 +516,36 @@ class HandTeleop(Node):
         self.get_logger().info(f"{who}: {'Plan only' if plan_only else 'Plan & Execute'}, group {group}, "
                                f"pipeline {self.pipeline}")
         request = MoveGroup.Goal(request=req)
-        request.planning_options.plan_only = plan_only
-        done = (lambda f: self._on_planned(f, group, who)) if plan_only else (lambda f: self._on_result(f, who))
-        self.move.send_goal_async(request).add_done_callback(lambda f: self._on_accepted(f, who, done))
+        # Also for Plan & Execute. move_group would watch the path by the planned time, but the motion takes longer
+        # when the base slows it down (base_trajectory_controller.py), so the plan runs like a stored one.
+        request.planning_options.plan_only = True
+        self.move.send_goal_async(request).add_done_callback(
+            lambda f: self._on_accepted(f, who, lambda r: self._on_planned(r, group, who, execute=not plan_only)))
 
-    def _on_planned(self, fut, group, who):
-        self.running = False
+    def _on_planned(self, fut, group, who, execute):
         result = fut.result().result
         if result.error_code.val != MoveItErrorCodes.SUCCESS:
+            self.running = False
             self.get_logger().error(f"{who}: no plan: {self._error_name(result.error_code.val)} "
-                                    "(move_group's terminal says why)")
+                                    "(move_group's terminal says why); markers kept")
             return
         traj = result.planned_trajectory
-        points = traj.joint_trajectory.points or traj.multi_dof_joint_trajectory.points
-        end = points[-1].time_from_start
+        if execute:
+            self._run_plan(traj, who)
+            return
         self.plan = (traj, self._state(measured=True), group, who, self._sent)
-        self.get_logger().info(f"{who}: planned, {end.sec + end.nanosec * 1e-9:.1f} s. RViz shows the path; "
+        self.running = False
+        self.get_logger().info(f"{who}: planned, {self._seconds(self._points(traj)[-1]):.1f} s. RViz shows the path; "
                                "right-click -> Execute plan to run it")
+
+    @staticmethod
+    def _points(traj):
+        """The waypoints of a RobotTrajectory: of its joints, or of the base if it moves no joints."""
+        return traj.joint_trajectory.points or traj.multi_dof_joint_trajectory.points
+
+    @staticmethod
+    def _seconds(point):
+        return point.time_from_start.sec + point.time_from_start.nanosec * 1e-9
 
     def _waypoint(self, traj, i):
         """RobotState of waypoint i of a RobotTrajectory; joints it does not have stay as they are now."""
@@ -549,11 +562,34 @@ class HandTeleop(Node):
             rs.is_diff = True          # base where the planning scene has it
         return rs
 
-    def _blocked(self, traj, after=0.0):
-        """Why the waypoints later than `after` s cannot be run now ("" = they can). Checks at most 25 of them."""
-        points = traj.joint_trajectory.points or traj.multi_dof_joint_trajectory.points
-        left = [i for i, p in enumerate(points) if p.time_from_start.sec + p.time_from_start.nanosec * 1e-9 >= after]
-        for i in left[::max(1, len(left) // 24)] + left[-1:]:
+    def _reached(self, traj, first, elapsed):
+        """The waypoint closest to where the robot is, from `first` up to where the plan would be `elapsed` s after
+        the start. The motion can fall behind the plan but never runs ahead of it, so a path that crosses itself
+        cannot make the search skip a part that is still to come."""
+        now = self._state(measured=True)
+        if now is None:
+            return first
+        joints, base = traj.joint_trajectory, traj.multi_dof_joint_trajectory.points
+
+        def distance(i):
+            d = 0.0
+            if joints.points:
+                d += sum(abs(v - self.js[n]) for n, v in zip(joints.joint_names, joints.points[i].positions)
+                         if n in self.js)
+            if base:
+                t = base[i].transforms[0]
+                d += math.hypot(t.translation.x - now["x"], t.translation.y - now["y"])
+                d += abs(math.remainder(_yaw(t.rotation) - now["yaw"], 2 * math.pi))
+            return d
+
+        points = self._points(traj)
+        return min((i for i in range(first, len(points)) if i == first or self._seconds(points[i]) <= elapsed),
+                   key=distance)
+
+    def _blocked(self, traj, first=0):
+        """Why the waypoints from index `first` on cannot be run now ("" = they can). Checks at most 26 of them."""
+        left = list(range(first, len(self._points(traj))))
+        for i in left[::max(1, math.ceil(len(left) / 25))] + left[-1:]:
             contacts = self._state_contacts(self._waypoint(traj, i))
             if contacts is None:
                 return "MoveIt did not answer the collision check"
@@ -584,24 +620,29 @@ class HandTeleop(Node):
                                    "plan again")
             return
         self.running = True
-        why = self._blocked(traj)
-        if why:
-            self.running = False
-            self.plan = None
-            self.get_logger().warn(f"not executed, something is in the way now: {why}; plan again")
-            return
         self.plan = None
         self._sent = sent
         self.get_logger().info(f"{who}: Execute plan, group {group}")
+        self._run_plan(traj, who)
+
+    def _run_plan(self, traj, who):
+        """Run a planned path unless something is in its way now. self.running is already True."""
+        why = self._blocked(traj)
+        if why:
+            self.running = False
+            self.get_logger().warn(f"{who}: not executed, something is in the way now: {why}; plan again")
+            return
         self.run.send_goal_async(ExecuteTrajectory.Goal(trajectory=traj)).add_done_callback(
             lambda f: self._on_accepted(f, who, lambda r: self._on_result(r, who), traj))
 
     def _watch(self, handle, traj, who):
-        """Stops a running stored plan when the rest of its path becomes blocked, as move_group does for Plan &
-        Execute (its execute_trajectory action does not look at the scene)."""
+        """Stops a running plan when the rest of its path becomes blocked. move_group's execute_trajectory action
+        does not look at the scene."""
         t0 = time.monotonic()
+        reached = 0
         while self.running and rclpy.ok():
-            why = self._blocked(traj, time.monotonic() - t0)
+            reached = self._reached(traj, reached, time.monotonic() - t0)
+            why = self._blocked(traj, reached + 1)
             if why and self.running:
                 self.get_logger().warn(f"{who}: stopping, the path is blocked: {why}")
                 # execute_trajectory handles a cancel request only after the motion, so stop it through move_group's
