@@ -174,6 +174,17 @@ def test_a_blocked_base_stops_the_arms(base):
     assert base.command == (0.0, 0.0, 0.0)
 
 
+def test_a_failure_keeps_its_error_when_move_group_cancels_on_the_stop(base):
+    base.gain = 0.0
+    handle, _ = send(base, 1.0, 0.0, 0.0, 4.0)
+    wait_for(lambda: base.events)
+    wait(handle.cancel_goal_async())      # as move_group cancels every controller of the motion
+    outcome = wait(handle.get_result_async())
+    assert outcome.status == GoalStatus.STATUS_ABORTED
+    assert outcome.result.error_code == FollowJointTrajectory.Result.PATH_TOLERANCE_VIOLATED
+    assert "base stuck" in outcome.result.error_string
+
+
 def test_a_lost_pose_stops_the_base(base):
     handle, _ = send(base, 1.0, 0.0, 0.0, 5.0)
     time.sleep(1.5)

@@ -221,11 +221,12 @@ class BaseTrajectoryController(Node):
         result.error_string = message
         if code == FollowJointTrajectory.Result.SUCCESSFUL:
             goal_handle.succeed()
+        elif failed:               # also when move_group has cancelled the goal on the "stop" above
+            result.error_code = code
+            goal_handle.abort()
         elif goal_handle.is_cancel_requested:
             goal_handle.canceled()
         else:
-            if failed:
-                result.error_code = code
             goal_handle.abort()
         return result
 
