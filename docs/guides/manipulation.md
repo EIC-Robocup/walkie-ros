@@ -202,6 +202,11 @@ Turning a toggle back on restores the pairs the SRDF disables and, while
 the toggled rows, such as one another node set, is reset to what those rules and the other
 toggles give.
 
+`/clear_octomap` can end the `allow_gripper_vs_octomap` allowance while the parameter still
+says `true`: MoveIt drops the octomap's pairs from the matrix together with the octomap. The
+grippers may then no longer touch the voxels, and a grasp among them finds no plan. Set the
+parameter to `true` again after a clear. The toggles keep their state.
+
 Pose goals use `base_footprint` as the default frame. Cartesian paths use a
 1 cm step.
 
