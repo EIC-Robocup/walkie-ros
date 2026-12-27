@@ -134,7 +134,7 @@ load as one. Give each mesh file its own file name, for example with a `_collisi
     | `option.timestep` | 0.002 s | MuJoCo's default step. |
     | `option.integrator` | `implicitfast` | Treats joint damping and velocity-actuator gains implicitly. This keeps the stiff lift damping and the velocity-driven wheels stable at a 2 ms step. |
     | `option.cone` | `elliptic` | Elliptic friction cones follow the Coulomb friction model more closely than the default pyramidal cones. The wheel friction depends on direction, so this matters. |
-    | `option.noslip_iterations` | 5 | MuJoCo's friction is soft, so a held object slides slowly through the fingers. In a hand model alone, the simulated water bottle fell out within 40 s in 5 of 6 grasps just below its shoulder, and in none with five passes. One or two passes still lost some. The passes raise the physics cost in the `chula_pat14_6` world from 0.11 to 0.15 CPU seconds per simulated second. |
+    | `option.noslip_iterations` | 5 | MuJoCo's friction is soft, so a held object slides slowly through the fingers. In a hand model alone, the simulated water bottle fell out within 40 s in 5 of 6 grasps just below its shoulder. With five passes it moved less than 1 mm in all 6, and with one pass up to 6 mm. The passes raise the physics cost in the `chula_pat14_6` world from 0.11 to 0.15 CPU seconds per simulated second. |
 
     In the written file the options appear as follows. The timestep is not written because
     0.002 s is the default.

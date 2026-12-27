@@ -283,17 +283,19 @@ props. [2.3 Collisions](03-collisions.md) explains the classes.
 
 Added 2026-12-27. The right hand closes on the water bottle of the `chula_pat14_6` world and
 holds its weight for 40 s, about a carry across the room. As first generated, the hand
-pushed the bottle 20 mm aside and could lose it on the way;
-[2.1](01-model-generation.md#joints) explains the two settings that fixed this.
+pushed the bottle 20 mm aside and could lose it on the way. Two settings fixed this: the
+[stiff link between the fingers](01-model-generation.md#joints) and the
+[no-slip passes](01-model-generation.md#step-3-import-with-mjspec-and-set-the-options).
 
 ??? info "What the hold test checks"
     | Test | What it checks | Tolerance |
     | --- | --- | --- |
     | `test_closed_hand_holds_a_bottle[0.0]`, `[0.033]` | The bottle, taken at its centre and just below its shoulder, stays between the fingers when they close, and both fingers read the same | 3 mm |
-    | | The bottle's place in the hand after 40 s (measured: 27 mm and 6 mm; 72 mm in one case without the no-slip passes) | 50 mm |
+    | | The bottle's place in the hand after 40 s (measured: below 5 mm; 35 mm and 49 mm without the no-slip passes) | 10 mm |
 
-    The arm is held without gravity, and the weight acts on the bottle as a force. Sensors are
-    switched off, because the lidar rays would take most of the test's time.
+    The bottle has the mass, inertia and contact settings of the world's bottle. The arm is
+    held without gravity, and the weight acts on the bottle as a force. Sensors are switched
+    off, because the lidar rays would take most of the test's time.
 
 ### (h) Mesh geoms load the URDF mesh files { #h-mesh-geoms-load-the-urdf-mesh-files }
 
