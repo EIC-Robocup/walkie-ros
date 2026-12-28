@@ -788,10 +788,12 @@ again to the arm + lift group for the last centimetres.
     - `/scan` has blind spots next to the base: up to 17 cm beside it, between
       the ±120° views of the two lidars, and in MuJoCo 11 cm in front of it and
       13 cm behind it, closer than a lidar can see. An obstacle that was seen
-      before it got there is remembered until the base has moved away from it.
-      Someone who steps out of the blind spot beside the base therefore still
-      blocks it on that side. An obstacle that was never seen, because it stood
-      there when the node started or came in unnoticed, does not stop the base.
+      before it got there is remembered until the base has moved away from it,
+      or until a lidar sees something behind it. Someone who steps out of the
+      blind spot beside the base therefore still blocks it on that side, and in
+      front or behind if there is nothing within the lidar's range there. An
+      obstacle that was never seen, because it stood there when the node started
+      or came in unnoticed, does not stop the base.
 
     The lidars also see the robot itself. A hand, a held object, a tied-up arm or
     a cable that hangs 0.3 m above the floor in the base's way counts as an

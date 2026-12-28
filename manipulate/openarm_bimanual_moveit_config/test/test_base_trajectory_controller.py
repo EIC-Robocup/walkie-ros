@@ -27,6 +27,8 @@ from tf2_ros import TransformBroadcaster
 from trajectory_msgs.msg import JointTrajectoryPoint
 
 SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts", "base_trajectory_controller.py")
+sys.path.insert(0, os.path.dirname(SCRIPT))
+from base_trajectory_controller import _clearance, _looked_past  # noqa: E402
 CONTROLLERS = ("left_joint_trajectory_controller", "right_joint_trajectory_controller", "lift_controller")
 JOINTS = ["virtual_joint/x", "virtual_joint/y", "virtual_joint/theta"]
 PERIOD = 0.02
@@ -74,7 +76,8 @@ class SimulatedBase(Node):
         for ahead, left in points:
             angle, distance = math.atan2(left, ahead) - LIDAR_YAW, math.hypot(ahead, left)
             if distance >= scan.range_min:
-                ranges[int((math.remainder(angle, 2.0 * math.pi) + math.pi) / 0.001)] = distance
+                i = int((math.remainder(angle, 2.0 * math.pi) + math.pi) / 0.001)
+                ranges[i] = min(ranges[i], distance)
         scan.ranges = ranges
         self.scan.publish(scan)
 
@@ -453,6 +456,63 @@ def test_an_obstacle_that_leaves_the_lidars_sight_still_holds_the_base(base, leg
     assert outcome.status == GoalStatus.STATUS_ABORTED
     assert "the lidar sees an obstacle" in outcome.result.error_string
     assert base.left_arm_factors().count(0.0) == 1
+    assert _clearance(np.array(base.obstacle), base.pose).min() > 0.02
+
+
+@pytest.mark.parametrize("towards", [1.0, -1.0], ids=["front", "rear"])
+def test_someone_who_steps_out_from_right_in_front_of_a_lidar_is_forgotten(base, towards):
+    """Also when a wall stands just behind: the lidar sees it past where they stood."""
+    base.put_leg(towards * 0.45, 0.0)
+    time.sleep(0.3)
+    handle, _ = drive_towards(base, towards * 0.06, 0.0, 0.0, 2.0)
+    outcome = wait(handle.get_result_async())
+    assert outcome.status == GoalStatus.STATUS_SUCCEEDED, outcome.result.error_string
+    legs = list(base.obstacle)                       # now 13 cm from the lidar, which no longer sees them
+    handle, _ = drive_towards(base, towards * 0.07, 0.0, 0.0, 2.0)
+    outcome = wait(handle.get_result_async())
+    assert outcome.status == GoalStatus.STATUS_ABORTED
+    assert _clearance(np.array(legs), base.pose).min() > 0.02
+
+    base.put_wall(towards * 0.435)                   # 20 cm from the lidar
+    time.sleep(0.3)
+    handle, goal = drive_towards(base, towards * 0.05, 0.0, 0.0, 2.0)
+    outcome = wait(handle.get_result_async())
+    assert outcome.status == GoalStatus.STATUS_SUCCEEDED, outcome.result.error_string
+    assert math.dist(goal[:2], base.pose[:2]) < 0.04
+
+
+@pytest.mark.parametrize("towards", [1.0, -1.0], ids=["front", "rear"])
+@pytest.mark.parametrize("direction", [-60, -55, 0, 30, 58])
+def test_a_lidar_must_see_past_all_sides_of_a_point(towards, direction):
+    pose = (1.0, -2.0, 2.5)
+
+    def in_front_of_the_lidar(distances, degrees):
+        a = np.radians(degrees)
+        p = np.stack([0.235 + distances * np.cos(a), distances * np.sin(a)], axis=1) * towards
+        c, s = math.cos(pose[2]), math.sin(pose[2])
+        return p @ np.array([[c, s], [-s, c]]) + pose[:2]
+
+    point = in_front_of_the_lidar(np.array([0.12]), np.array([direction]))
+    beams = np.arange(-120, 121)
+    beside = 5 if direction < 0 else -5              # what stands there also covers the beam 5 degrees beside
+    for behind, one, gone in [
+        (0.2, 0.2, True), (5.0, 5.0, True), (0.14, 0.14, False), (5.0, 0.12, False), (5.0, None, False),
+    ]:
+        distances = np.where(beams == direction + beside, np.nan if one is None else one, behind)
+        seen = in_front_of_the_lidar(distances, beams)[~np.isnan(distances)]
+        assert _looked_past(point, seen, pose).tolist() == [gone], (behind, one)
+
+
+def test_a_few_stray_points_beside_a_blind_spot_do_not_add_up(base):
+    """Fewer than count as an obstacle, but there again in every scan."""
+    base.blind_spots = False
+    base.obstacle = [in_map(base.pose, 0.43, left)[:2] for left in (0.0, 0.01)]
+    time.sleep(0.5)
+    handle, goal = drive_towards(base, 0.3, 0.0, 0.0, 3.0)
+    outcome = wait(handle.get_result_async())
+    assert outcome.status == GoalStatus.STATUS_SUCCEEDED, outcome.result.error_string
+    assert math.dist(goal[:2], base.pose[:2]) < 0.04
+    assert min(base.left_arm_factors(), default=1.0) > 0.0
 
 
 def test_an_obstacle_out_of_the_lidars_sight_counts_for_the_next_goal_too(base):
