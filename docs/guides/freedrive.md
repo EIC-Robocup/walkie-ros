@@ -49,6 +49,34 @@ Hand it back to the trajectory controller with:
 pixi run ros2 run walkie_freedrive freedrive.py --restore
 ```
 
+## Start and stop it with the joystick
+
+With the joystick launch running (it publishes `/joy`), leave this open in a terminal:
+
+```bash
+pixi run ros2 launch joy_interface joy_control_smooth.launch.py dev:=/dev/input/js0
+pixi run ros2 run walkie_freedrive freedrive.py --arms right --joy
+```
+
+- **Circle** (B on Xbox) turns freedrive on, without asking for Enter. The next press
+  turns it off, and the arm holds its pose. `--joy-button N` picks another button.
+- Keep your hands off the arm for about 2 s after the press: a held object is weighed first.
+- Turning it off with an object in the gripper keeps the grip. Pull the fingers open, and
+  the gripper goes back to MoveIt by itself after 1 s.
+- **Every press also stops arms, lift and base**, on or off. At that moment it cancels every
+  motion and running plan (MoveIt, MonoPi, the commander, Nav2), and repeats that until
+  freedrive is on (after switching off: for 1 s). The base brakes at 2 m/s².
+- **The base stays stopped while freedrive is on**, also for the sticks. It is free again 1 s
+  after switching off, once the sticks are released.
+  Both arms stop, even if freedrive cannot start.
+- Pressing twice quickly stops the arms and leaves them holding, without freedrive.
+- If the joystick disconnects while freedrive is on, it stays on. Stop it with Ctrl+C.
+
+!!! danger "Not a replacement for the emergency stop"
+    The button works only while the joystick, Zenoh, this script and `ros2_control_node` all
+    run. It does not cut motor power, and it cannot stop the lift while it homes. Keep
+    someone at the power switch.
+
 ## The gripper
 
 The gripper joins in by default (`--no-gripper` leaves it to MoveIt). It works like

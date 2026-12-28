@@ -9,7 +9,7 @@ import rclpy
 from rclpy.action import ActionClient
 from control_msgs.action import FollowJointTrajectory
 from controller_manager_msgs.srv import ListControllers
-from sensor_msgs.msg import JointState
+from sensor_msgs.msg import JointState, Joy
 from std_msgs.msg import String
 from trajectory_msgs.msg import JointTrajectoryPoint
 from builtin_interfaces.msg import Duration
@@ -237,6 +237,68 @@ def main():
     check("gripper lets go: weight removed", "payload=0.00" in t.state and max(abs(t.effort[j]) for j in LJ) < 0.01, t.state)
     os.killpg(p.pid, signal.SIGINT)
     p.wait(20)
+    # 8 --joy: circle turns freedrive on, again turns it off, and the script keeps listening
+    joy = t.node.create_publisher(Joy, "/joy", 10)
+
+    def circle():
+        for down in (0, 0, 1, 1, 0):
+            joy.publish(Joy(buttons=[0, down, 0]))
+            t.spin(0.1)
+
+    p = freedrive("--arms", "left", "--joy")
+    read_until(p, "waiting for button 1", 20)
+    t.spin(1.0)
+    check("--joy: nothing happens before the press", t.ctrls().get("left_joint_trajectory_controller") == "active")
+    h = t.goal([-1.0] * 7, 10)           # a motion is running at the first press
+    t.spin(1.5)
+    for n in (1, 2):
+        if n == 1:
+            moving, t0 = h.get_result_async(), time.time()
+            for down in (0, 1):
+                joy.publish(Joy(buttons=[0, down, 0]))
+                t.spin(0.02)
+            res = t.wait(moving, 5)
+            took = time.time() - t0
+            q_stop = t.q()
+            joy.publish(Joy(buttons=[0, 0, 0]))
+            check("--joy: the press stops a running motion at once", res is not None and res.status == 5 and took < 0.3,
+                  f"{took * 1000:.0f} ms")
+            again = t.goal([-1.0] * 7, 10)       # like the commander's second try with another planner
+            res = t.wait(again.get_result_async(), 5) if again and again.accepted else None
+            check("--joy: a motion started right after is stopped too", again is None or not again.accepted
+                  or (res is not None and res.status in (5, 6)), f"status {res.status if res else 'rejected'}")
+            check("--joy: the arm stayed there", max(abs(a - b) for a, b in zip(q_stop, t.q())) < 0.05)
+        else:
+            circle()
+            other = ActionClient(t.node, FollowJointTrajectory,
+                                 "/right_joint_trajectory_controller/follow_joint_trajectory")
+            other.wait_for_server(timeout_sec=5)
+        c = wait_ctrls(t, {"left_freedrive_controller": "active"}, 15)
+        t.spin(1.5)
+        check(f"--joy: press {2 * n - 1} turns it on", c.get("left_freedrive_controller") == "active"
+              and t.state.startswith("HOLD"), t.state)
+        if n == 2:         # the other arm moves while this one is in freedrive
+            g = FollowJointTrajectory.Goal()
+            g.trajectory.joint_names = [j.replace("left", "right") for j in LJ]
+            g.trajectory.points = [JointTrajectoryPoint(positions=[-1.0] * 7, time_from_start=Duration(sec=10))]
+            h = t.wait(other.send_goal_async(g))
+            t.spin(0.5)
+        circle()
+        if n == 2:
+            res = t.wait(h.get_result_async(), 3)
+            check("--joy: the press that turns it off stops the other arm too", res is not None and res.status == 5)
+        c = wait_ctrls(t, {"left_joint_trajectory_controller": "active"}, 15)
+        t.spin(0.5)
+        check(f"--joy: press {2 * n} hands back, still listening",
+              c.get("left_joint_trajectory_controller") == "active" and p.poll() is None)
+    circle()
+    wait_ctrls(t, {"left_freedrive_controller": "active"}, 15)
+    t.spin(1.0)
+    os.killpg(p.pid, signal.SIGINT)
+    rc = p.wait(20)
+    c = t.ctrls()
+    check("--joy: Ctrl+C while on hands back", rc == 0 and c.get("left_joint_trajectory_controller") == "active",
+          "".join(p.lines)[-200:].replace("\n", " | "))
     stop_launch(lp)
     print(f"\n{sum(RESULTS)}/{len(RESULTS)} passed")
     rclpy.shutdown()

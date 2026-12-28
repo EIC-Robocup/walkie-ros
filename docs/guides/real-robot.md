@@ -355,7 +355,7 @@ defaults, and its default `lift_m_per_rad` of `0.0` does not work.
     | `control_frequency` | `100.0` | Control loop rate (Hz) |
     | `max_velocity_cm_s` | `5.0` | Soft velocity limit (cm/s) |
     | `max_acceleration_cm_s2` | `2.0` | Acceleration limit (cm/s²) |
-    | `homing_backoff_time_s` | `3.0` | Time to back away from the top before homing |
+    | `homing_backoff_time_s` | `3.0` | Time to back away from the top before homing. With 0.5 s a lift at the top reaches the stop before the baseline is measured, and homing fails at `abs_current_cap`. |
     | `hardware_max_cm_s` | `3.0` | Hard velocity ceiling (cm/s) |
     | `lift_m_per_rad` | `-0.00012406` | Signed ratio between motor angle and lift height. Calibrated on the robot. |
     | `lift_min_cm` | `8.0` | Lowest allowed position (cm) |
@@ -394,6 +394,7 @@ action, which the lift node serves.
     | Name | Kind | Type | Content |
     | --- | --- | --- | --- |
     | `lift/cmd` | Subscribed topic | `std_msgs/Float64MultiArray` | `[pos_cm, vel_cm_s, acc_cm_s2]`. Velocity and acceleration are optional. |
+    | `lift/stop` | Subscribed topic | `std_msgs/Empty` | Brakes at `max_acceleration_cm_s2` and drops the target; a running action goal aborts. Cancelling the goal does the same. Not during homing. |
     | `lift/joint_states` | Published topic | `sensor_msgs/JointState` | Position (m) and velocity of the software trajectory, effort from the motor |
     | `lift_controller/commands` | Published topic | `std_msgs/Float64MultiArray` | `[pos_m]` |
     | `lift_controller/follow_joint_trajectory` | Action server | `control_msgs/FollowJointTrajectory` | Used by MoveIt. Only the last waypoint is used. |
@@ -632,7 +633,7 @@ lidar network. The Lakibeam `hostip` in
 | Issue | Effect | Workaround |
 | --- | --- | --- |
 | The TMotorCANControl fork resets `can2` when the lift node starts and takes it down when the node exits. | The wheels share `can2`. Starting or stopping the lift node cuts the base off its bus. | Start the lift node before `real_omnibot.launch.py`. Do not restart it while the base runs. |
-| The homing search for the upper hard stop has no timeout. | If the node never detects the stop, the motor keeps driving. Only `abs_current_cap` stops it. | Stay at the robot during homing, ready to cut power. |
+| The homing search for the upper hard stop has no timeout while the motor turns. | If the node never detects the stop, the motor keeps driving. `abs_current_cap` stops it, or homing fails once the motor has stood still for 1.5 s. | Stay at the robot during homing, ready to cut power. |
 | `lift/joint_states` publishes the software trajectory, not a measured position. | If the motor stalls, the published position still reaches the goal. | Check the lift on the robot. No node publishes the measured position. |
 | The lift action reports success after its 60 s wait even if the lift did not arrive. | MoveIt treats a stalled lift move as done. | Do not treat success as proof that the lift arrived. |
 | `use_arm` in `description/robots/gz_walkie.urdf.xacro` is declared but not used. | `use_arm:=false` only skips the arm controllers. The OpenArm CAN plugin still loads. | Without the arms, also pass `use_fake_arm_hardware:=true`. |

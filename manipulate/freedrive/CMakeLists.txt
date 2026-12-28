@@ -47,6 +47,7 @@ if(BUILD_TESTING)
   target_link_libraries(test_gripper_core walkie_freedrive_core)
   find_package(ament_cmake_pytest REQUIRED)
   ament_add_pytest_test(test_payload test/test_payload.py)
+  ament_add_pytest_test(test_joy test/test_joy.py)
 endif()
 
 ament_export_targets(export_${PROJECT_NAME} HAS_LIBRARY_TARGET)

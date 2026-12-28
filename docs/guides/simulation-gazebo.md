@@ -160,6 +160,7 @@ flowchart LR
     B["/cmd_vel_nav<br/>priority 10"] --> M
     C["/cmd_vel_joy<br/>priority 100"] --> M
     D["/cmd_vel_key<br/>priority 100"] --> M
+    E["/cmd_vel_stop<br/>priority 255"] --> M
     M --> W["/omni_wheel_drive_controller/cmd_vel"]
 ```
 
@@ -167,7 +168,8 @@ Nav2 commands reach `/cmd_vel_nav` through the velocity smoother and the
 collision monitor (see
 [Navigation: Velocity command path](navigation.md#velocity-command-path)). A
 joystick on `/cmd_vel_joy` overrides Nav2 and does not pass the collision
-monitor. A command on `/cmd_vel` loses to Nav2.
+monitor. A command on `/cmd_vel` loses to Nav2. `/cmd_vel_stop` overrides all of them; the
+[freedrive joystick button](freedrive.md#start-and-stop-it-with-the-joystick) uses it to stop the base.
 
 ### With a joystick
 

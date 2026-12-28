@@ -73,5 +73,5 @@ Needs `openarm_hardware` with the `kp`/`kd` command interfaces (same branch).
 ```bash
 pixi run test --packages-select walkie_freedrive
 pixi run env RMW_IMPLEMENTATION=rmw_fastrtps_cpp ROS_DOMAIN_ID=77 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST \
-  python manipulate/freedrive/test/flow/test_flow.py
+  python manipulate/freedrive/test/flow/test_flow.py     # test_stop.py: the joystick stop for lift and base
 ```

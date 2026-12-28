@@ -33,13 +33,14 @@ import yaml
 from action_msgs.srv import CancelGoal
 from ament_index_python.packages import get_package_share_directory
 from control_msgs.action import GripperCommand
+from geometry_msgs.msg import TwistStamped
 from controller_manager_msgs.srv import ListControllers, ListHardwareInterfaces, SwitchController
 from rcl_interfaces.msg import Parameter, ParameterType, ParameterValue
 from rcl_interfaces.srv import GetParameters, SetParameters
 from rclpy.action import ActionClient
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
-from sensor_msgs.msg import JointState
+from sensor_msgs.msg import JointState, Joy
 from std_msgs.msg import Empty, String
 from std_srvs.srv import SetBool
 
@@ -62,7 +63,14 @@ MOTION_ACTIONS = (
     "/whole_body_executor/execute_trajectory",   # MonoPi whole-body executor
     "/run_hybrid_planning",                      # MoveIt hybrid planning (MonoPi, MuJoCo)
     "/base_controller/follow_joint_trajectory",  # MonoPi base part of whole_body plans
+    "/left_joint_trajectory_controller/follow_joint_trajectory",
+    "/right_joint_trajectory_controller/follow_joint_trajectory",
+    "/lift_controller/follow_joint_trajectory",
 )
+# Nav2 goals that drive the base, cancelled only by the joystick button (BaseStop)
+NAV_ACTIONS = ("/navigate_to_pose", "/navigate_through_poses", "/follow_waypoints", "/follow_path",
+               "/spin", "/backup", "/drive_on_heading", "/assisted_teleop", "/dock_robot", "/undock_robot",
+               "/follow_object")
 
 
 def jtc(side):
@@ -94,6 +102,110 @@ class ArmCheck:
     payload: float = 0.0          # kg in the hand, compensated by start()
 
 
+class JoyToggle:
+    """A joystick button that flips .on at every press. Held, bouncing or pressed since before: no flip."""
+
+    def __init__(self, button, debounce=0.3):
+        self.button, self.debounce = button, debounce
+        self.on = False
+        self.seen = False             # a Joy message arrived
+        self._pressed = True          # must be seen released first
+        self._last = -1e9
+
+    def update(self, msg: Joy, now=None):
+        now = time.monotonic() if now is None else now
+        self.seen = True
+        pressed = self.button < len(msg.buttons) and msg.buttons[self.button] == 1
+        if pressed and not self._pressed and now - self._last >= self.debounce:
+            self.on = not self.on
+            self._last = now
+        self._pressed = pressed
+
+
+class ReleasedGrippers:
+    """Grippers that kept an object after freedrive: tells which have been empty for a while."""
+
+    def __init__(self, empty_time=1.0):
+        self.empty_time = empty_time
+        self._since = {}              # side -> when it became empty, None = still holding
+
+    def add(self, sides):
+        self._since.update({s: None for s in sides})
+
+    def clear(self):
+        self._since.clear()
+
+    def update(self, state, now=None):
+        """state: side -> state string. Returns the sides to hand back; they are forgotten."""
+        now = time.monotonic() if now is None else now
+        out = []
+        for side, since in list(self._since.items()):
+            if not state(side).startswith("MOVE"):
+                self._since[side] = None
+            elif since is None:
+                self._since[side] = now
+            elif now - since >= self.empty_time:
+                del self._since[side]
+                out.append(side)
+        return out
+
+
+class BaseStop:
+    """Brakes the base and keeps it stopped, through twist_mux's input with the highest priority."""
+
+    TOPIC, OUTPUT = "/cmd_vel_stop", "/omni_wheel_drive_controller/cmd_vel"
+    INPUTS = ("/cmd_vel", "/cmd_vel_nav", "/cmd_vel_joy", "/cmd_vel_key")
+    LINEAR, ANGULAR = 2.0, 4.0        # m/s^2, rad/s^2; a dead stop could tip the robot
+
+    def __init__(self, node, wanted):
+        """wanted(): whether the base must stay stopped."""
+        self.node, self.wanted = node, wanted
+        self.active = False
+        self._out = (-1e9, (0.0, 0.0, 0.0))    # time, velocity the wheels got last
+        self._busy = -1e9                      # last time somebody asked for motion
+        self.pub = node.create_publisher(TwistStamped, self.TOPIC, 10)
+        node.create_subscription(TwistStamped, self.OUTPUT, self._on_output, 10)
+        for topic in self.INPUTS:
+            node.create_subscription(TwistStamped, topic, self._on_input, 10)
+        node.create_timer(0.02, self._tick)
+
+    @staticmethod
+    def _velocity(msg):
+        return msg.twist.linear.x, msg.twist.linear.y, msg.twist.angular.z
+
+    def _on_output(self, msg):
+        self._out = (time.monotonic(), self._velocity(msg))
+
+    def _on_input(self, msg):
+        if any(abs(v) > 1e-3 for v in self._velocity(msg)):
+            self._busy = time.monotonic()
+
+    def trigger(self):
+        if not self.active:
+            stamp, v = self._out
+            self._from = v if time.monotonic() - stamp < 0.5 else (0.0, 0.0, 0.0)
+            self._t0 = time.monotonic()
+            self.active = True
+        self._tick()
+
+    def _tick(self):
+        if not self.active:
+            return
+        now = time.monotonic()
+        # Release only once nobody asks for motion: with a stick held, the base would jump to full speed.
+        if not self.wanted() and now - self._busy > 0.5:
+            self.active = False
+            return
+        x, y, w = self._from
+        speed, t = float(np.hypot(x, y)), now - self._t0
+        k = max(0.0, 1.0 - self.LINEAR * t / speed) if speed > 1e-3 else 0.0
+        kw = max(0.0, 1.0 - self.ANGULAR * t / abs(w)) if abs(w) > 1e-3 else 0.0
+        msg = TwistStamped()
+        msg.header.stamp = self.node.get_clock().now().to_msg()
+        msg.twist.linear.x, msg.twist.linear.y, msg.twist.angular.z = k * x, k * y, kw * w
+        self.pub.publish(msg)
+
+
 class FreedriveSession:
     def __init__(self, node: Node, timeout: float = 5.0):
         self.node = node
@@ -111,6 +223,9 @@ class FreedriveSession:
         self._gstate = {s: "" for s in SIDES}
         self._hb_pubs = {s: node.create_publisher(Empty, f"/{fdc(s)}/heartbeat", 10) for s in SIDES}
         self._stop_pub = node.create_publisher(String, "/trajectory_execution_event", 1)
+        self._lift_stop = node.create_publisher(Empty, "/lift/stop", 1)
+        self.base = None              # BaseStop, with stop_base_too()
+        self.hold_base = False        # keep the base stopped
         node.create_subscription(JointState, "/joint_states", self._on_js, QoSProfile(depth=10))
         node.create_subscription(String, "/robot_description", lambda m: setattr(self, "_urdf", m.data),
                                  QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
@@ -124,9 +239,13 @@ class FreedriveSession:
         self._switch = node.create_client(SwitchController, f"{CM}/switch_controller")
         self._set_params = {s: node.create_client(SetParameters, f"/{fdc(s)}/set_parameters") for s in SIDES}
         self._enable = {s: node.create_client(SetBool, f"/{fdc(s)}/enable") for s in SIDES}
+        self._cancel = {a: node.create_client(CancelGoal, f"{a}/_action/cancel_goal") for a in MOTION_ACTIONS}
+        self._halt_until = self._last_halt = 0.0
+        self.cancelled = set()        # actions that had a goal when they were halted
         self.active = []              # sides currently in freedrive (started by this session)
         self.grippers = []            # sides whose gripper is in freedrive (started by this session)
         self._hb_timer = node.create_timer(0.1, self._heartbeat)
+        self._halt_timer = node.create_timer(0.1, self._halt_again)
 
     # ------------------------------------------------------------------ helpers
     def _on_js(self, msg):
@@ -175,8 +294,12 @@ class FreedriveSession:
         ctrls = self._controllers()
         hw = self._call(self._list_hw, ListHardwareInterfaces.Request())
         cmd = {c.name: c for c in hw.command_interfaces}
+        with self._js_lock:           # nothing from before a restart of the bringup
+            self._js.clear()
+            self._effort.clear()
+        wanted = {f"openarm_{s}_joint{i}" for s in sides for i in range(1, 8)}
         end = time.monotonic() + wait_js
-        while time.monotonic() < end and not self._js:
+        while time.monotonic() < end and not wanted <= self.joint_positions().keys():
             time.sleep(0.05)
         js = self.joint_positions()
         out = {}
@@ -221,6 +344,9 @@ class FreedriveSession:
         """Estimate the mass in the gripper. The arm must rest in position control, touched by nobody."""
         side = check.side
         finger = f"openarm_{side}_finger_joint1"
+        if self._effort.get(finger, 0.0) < 0.5 * GRIP_EFFORT:      # clearly empty: no need to wait
+            return Payload(reason="the gripper holds nothing")
+        self._wait_still(check.joints)     # a halted motion may still be settling
         with self._js_lock:
             self._recording = []
         time.sleep(secs)
@@ -248,6 +374,15 @@ class FreedriveSession:
                         effort[:-1], friction, cfg["payload_link"], cfg["payload_xyz"], cfg["payload_max"],
                         cfg.get("payload_scale", 1.0))
 
+    def _wait_still(self, joints, timeout=1.5):
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            before = self.joint_positions()
+            time.sleep(0.2)
+            now = self.joint_positions()
+            if all(abs(now.get(j, 0.0) - before.get(j, 0.0)) < 0.2 * STILL for j in joints):
+                return
+
     def _payload_request(self, mass):
         value = ParameterValue(type=ParameterType.PARAMETER_DOUBLE, double_value=float(mass))
         return SetParameters.Request(parameters=[Parameter(name="payload_mass", value=value)])
@@ -272,28 +407,59 @@ class FreedriveSession:
                 self.dropped.append(side)
 
     # ------------------------------------------------------------------ motion override
-    def stop_motions(self, sides):
-        """Stop MoveIt's execution and cancel every goal that could move an arm."""
-        for _ in range(3):
-            self._stop_pub.publish(String(data="stop"))
-            time.sleep(0.02)
-        names = list(MOTION_ACTIONS) + [f"/{jtc(s)}/follow_joint_trajectory" for s in sides]
-        services = dict(self.node.get_service_names_and_types())
-        cancelled = []
-        for action in names:
-            srv = f"{action}/_action/cancel_goal"
-            if srv not in services:
-                continue
-            cli = self.node.create_client(CancelGoal, srv)
-            try:
-                res = self._call(cli, CancelGoal.Request(), timeout=1.0)  # zero id + stamp: all goals
-                if res.goals_canceling:
-                    cancelled.append(f"{action} ({len(res.goals_canceling)})")
-            except RuntimeError as e:
-                self.log.warn(str(e))
-            finally:
-                self.node.destroy_client(cli)
-        return cancelled
+    def stop_base_too(self):
+        """From now on halt() also stops the base and cancels Nav2; hold_base keeps it stopped."""
+        for a in NAV_ACTIONS:
+            self._cancel[a] = self.node.create_client(CancelGoal, f"{a}/_action/cancel_goal")
+        self.base = BaseStop(self.node, lambda: self.hold_base or time.monotonic() < self._halt_until)
+
+    def not_stoppable(self):
+        """What halt() cannot reach right now (old or missing nodes)."""
+        out = []
+        if self.base is not None and self.base.pub.get_subscription_count() == 0:
+            out.append("base (twist_mux does not listen to /cmd_vel_stop)")
+        if self._lift_stop.get_subscription_count() == 0:
+            out.append("lift (the lift node does not listen to /lift/stop)")
+        return out
+
+    def halt(self, repeat=1.0):
+        """Stop every arm and lift motion now, and keep doing so for `repeat` s. Does not block.
+
+        One request is not enough: a commander whose MonoPi plan is cancelled plans again with the
+        default pipeline. execute_trajectory answers a cancel only after the motion, hence the event.
+        """
+        self._halt_until = time.monotonic() + repeat
+        return self._halt_once()
+
+    def _halt_once(self):
+        self._last_halt = time.monotonic()
+        self._stop_pub.publish(String(data="stop"))
+        self._lift_stop.publish(Empty())
+        if self.base is not None:
+            self.base.trigger()
+        futures = []
+        for action, client in self._cancel.items():
+            if client.service_is_ready():
+                fut = client.call_async(CancelGoal.Request())     # zero id + stamp: all goals
+                fut.add_done_callback(lambda f, a=action: self._on_cancelled(a, f))
+                futures.append(fut)
+        return futures
+
+    def _on_cancelled(self, action, fut):
+        if fut.exception() is None and fut.result().goals_canceling:
+            self.cancelled.add(action)
+
+    def _halt_again(self):
+        if time.monotonic() < self._halt_until and time.monotonic() - self._last_halt > 0.15:
+            self._halt_once()
+
+    def stop_motions(self, timeout=1.0):
+        """Like halt() (without shortening one that runs), and wait until the servers have answered."""
+        self._halt_until = max(self._halt_until, time.monotonic() + 1.0)
+        futures = self._halt_once()
+        end = time.monotonic() + timeout
+        while time.monotonic() < end and not all(f.done() for f in futures):
+            time.sleep(0.01)
 
     # ------------------------------------------------------------------ switching
     def ensure_loaded(self, check: ArmCheck):
@@ -338,7 +504,7 @@ class FreedriveSession:
         for c in checks:
             self.ensure_loaded(c)
             self._set_payload(c.side, c.payload)   # also clears the one of the last run
-        cancelled = self.stop_motions(sides)
+        self.stop_motions()
         self._switch_to([fdc(s) for s in sides], [jtc(s) for s in sides])
         self.active = list(sides)
         for s in sides:
@@ -349,6 +515,7 @@ class FreedriveSession:
         except Exception:
             self.stop(sides)
             raise
+        cancelled, self.cancelled = sorted(self.cancelled), set()
         return cancelled
 
     def watch_grip(self, check: ArmCheck):
@@ -440,6 +607,9 @@ class FreedriveSession:
         if live:
             self._switch_to([jtc(s) for s in live], [fdc(s) for s in live])
         self.active = [s for s in self.active if s not in sides]
+        for s in sides:
+            self._payload.pop(s, None)
+            self._loose.pop(s, None)
         return live
 
     def _heartbeat(self):
