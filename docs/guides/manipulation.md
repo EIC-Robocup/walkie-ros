@@ -776,12 +776,18 @@ again to the arm + lift group for the last centimetres.
     - The commander checks the rest of the path against MoveIt's planning scene
       every 0.2 s and stops the motion when it is blocked. It sees only what is
       in that scene.
-    - `base_trajectory_controller` checks the base's next second of path against
-      `/scan`. It holds base, lift and arms while something is in the way, and
-      gives up after 5 s. The lidars see one plane about 0.3 m above the floor:
-      no tabletops, no low objects. Something that comes at the robot from
-      outside its path does not stop it. `/scan` has nothing within 0.3 m of the
-      base's center. Without a scan for 1 s, the base does not drive.
+    - `base_trajectory_controller` checks the base's next second of path, and at
+      least its next 15 cm, against `/scan`. It holds base, lift and arms while
+      something is in the way, and gives up after 5 s. The lidars see one plane
+      about 0.3 m above the floor: no tabletops, no low objects. Something that
+      comes at the robot from outside its path does not stop it. `/scan` has
+      nothing within 0.3 m of the base's center. Without a scan for 1 s, the
+      base does not drive.
+
+    The lidars also see the robot itself. A hand, a held object, a tied-up arm or
+    a cable that hangs 0.3 m above the floor in front of the base counts as an
+    obstacle, and the motion ends with `blocked`. Keep them higher or behind the
+    base while it drives.
 
     The lidar check runs with `hardware_type:=real_robot` and
     `hardware_type:=mujoco`. The real lift does not hold: it goes on to its

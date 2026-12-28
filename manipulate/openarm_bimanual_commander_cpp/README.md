@@ -96,8 +96,9 @@ octomap beside the real obstacles. Goals may still name poses in `map`.
   before it starts ends with the status `Planning Failed`, as nothing has moved; one that is stopped on the way ends
   with `Execution Failed`.
 - **The lidar stops the base too**, on the real robot and in MuJoCo: `base_trajectory_controller.py` holds the motion
-  while `/scan` has something in the base's next second of path, and gives up after 5 s. The lidars see one plane, about
-  0.3 m above the floor: no tabletops, no low objects, and nobody who walks into the robot from the side.
+  while `/scan` has something in the base's next second of path (at least 15 cm), and gives up after 5 s. The lidars see
+  one plane, about 0.3 m above the floor: no tabletops, no low objects, and nobody who walks into the robot from the
+  side. They also see the robot's own hand or held object when it is that low in front of the base.
 - **The real lift does not stop with the rest**: it keeps going to its target.
 
 ---

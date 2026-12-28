@@ -29,6 +29,7 @@ SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts
 CONTROLLERS = ("left_joint_trajectory_controller", "right_joint_trajectory_controller", "lift_controller")
 JOINTS = ["virtual_joint/x", "virtual_joint/y", "virtual_joint/theta"]
 PERIOD = 0.02
+LIDAR_YAW = 0.7          # rad the lidar is mounted turned to the left
 
 
 class SimulatedBase(Node):
@@ -51,18 +52,21 @@ class SimulatedBase(Node):
         self.create_timer(PERIOD, self.step)
         self.obstacle = []                 # points the lidar sees, in the map frame
         self.lidar_works = True
+        self.flicker = False               # the lidar sees the obstacle only in every second scan
+        self.scans = 0
         self.scan = self.create_publisher(LaserScan, "/scan", 10)
         self.create_timer(1.0 / 15.0, self.publish_scan)
 
     def publish_scan(self):
         if not self.lidar_works:
             return
+        self.scans += 1
         scan = LaserScan(angle_min=-math.pi, angle_max=math.pi, angle_increment=0.001, range_min=0.3, range_max=25.0)
-        scan.header.stamp, scan.header.frame_id = self.get_clock().now().to_msg(), "base_footprint"
+        scan.header.stamp, scan.header.frame_id = self.get_clock().now().to_msg(), "lidar"
         ranges = [math.inf] * 6284
-        for x, y in self.obstacle:
+        for x, y in [] if self.flicker and self.scans % 2 else self.obstacle:
             dx, dy = x - self.pose[0], y - self.pose[1]
-            angle = math.atan2(dy, dx) - self.pose[2]
+            angle = math.atan2(dy, dx) - self.pose[2] - LIDAR_YAW
             ranges[int((math.remainder(angle, 2.0 * math.pi) + math.pi) / 0.001)] = math.hypot(dx, dy)
         scan.ranges = ranges
         self.scan.publish(scan)
@@ -72,6 +76,12 @@ class SimulatedBase(Node):
         c, s = math.cos(self.pose[2]), math.sin(self.pose[2])
         x, y = self.pose[0] + c * ahead - s * left, self.pose[1] + s * ahead + c * left
         self.obstacle = [(x + 0.03 * math.cos(a), y + 0.03 * math.sin(a)) for a in range(20)]
+
+    def put_wall(self, ahead):
+        """Stands a wall that far in front of the center of the base, across its way."""
+        c, s = math.cos(self.pose[2]), math.sin(self.pose[2])
+        self.obstacle = [(self.pose[0] + c * ahead - s * left, self.pose[1] + s * ahead + c * left)
+                         for left in (0.005 * i for i in range(-60, 61))]
 
     def on_command(self, msg):
         self.command = (msg.twist.linear.x, msg.twist.linear.y, msg.twist.angular.z)
@@ -89,7 +99,12 @@ class SimulatedBase(Node):
             tf.header.frame_id, tf.child_frame_id = "map", "base_footprint"
             tf.transform.translation.x, tf.transform.translation.y = self.pose[:2]
             tf.transform.rotation.z, tf.transform.rotation.w = math.sin(self.pose[2] / 2), math.cos(self.pose[2] / 2)
-            self.tf.sendTransform(tf)
+            lidar = TransformStamped()
+            lidar.header.stamp = tf.header.stamp
+            lidar.header.frame_id, lidar.child_frame_id = "base_footprint", "lidar"
+            lidar.transform.translation.z = 0.3
+            lidar.transform.rotation.z, lidar.transform.rotation.w = math.sin(LIDAR_YAW / 2), math.cos(LIDAR_YAW / 2)
+            self.tf.sendTransform([tf, lidar])
 
     def left_arm_factors(self):
         return [factor for name, factor in self.factors if name == CONTROLLERS[0]]
@@ -141,6 +156,12 @@ def wait(future, timeout=20.0):
 def send(base, dx, dy, dtheta, duration):
     """Sends a straight motion relative to where the base is; returns the goal handle and the goal pose."""
     start = list(base.pose)
+    handle = wait(base.client.send_goal_async(trajectory_goal(start, dx, dy, dtheta, duration)))
+    assert handle.accepted
+    return handle, [start[0] + dx, start[1] + dy, start[2] + dtheta]
+
+
+def trajectory_goal(start, dx, dy, dtheta, duration):
     goal_pose = [start[0] + dx, start[1] + dy, start[2] + dtheta]
     goal = FollowJointTrajectory.Goal()
     goal.trajectory.joint_names = JOINTS
@@ -148,9 +169,7 @@ def send(base, dx, dy, dtheta, duration):
         point = JointTrajectoryPoint(positions=[x, y, math.atan2(math.sin(theta), math.cos(theta))])
         point.time_from_start.sec, point.time_from_start.nanosec = int(t), int((t % 1.0) * 1e9)
         goal.trajectory.points.append(point)
-    handle = wait(base.client.send_goal_async(goal))
-    assert handle.accepted
-    return handle, goal_pose
+    return goal
 
 
 def test_follows_the_path_and_leaves_the_arms_at_full_speed(base):
@@ -267,7 +286,8 @@ def test_someone_who_steps_aside_only_pauses_the_motion(base):
 
 @pytest.mark.parametrize("leg, motion", [
     ((0.0, 0.32), (0.5, 0.0)),        # 5 cm beside the base, which drives along it
-    ((0.36, 0.0), (-0.5, 0.0)),       # close in front, and the base drives away
+    ((0.15, 0.29), (0.5, 0.0)),       # the same, within the margin
+    ((0.345, 0.0), (-0.5, 0.0)),      # 1.5 cm in front, and the base drives away
     ((0.0, 0.62), (0.0, 0.3)),        # the goal is beside it, as beside a table
 ])
 def test_an_obstacle_beside_the_path_does_not_matter(base, leg, motion):
@@ -285,6 +305,63 @@ def test_a_turn_into_an_obstacle_stops(base):
     outcome = wait(handle.get_result_async())
     assert outcome.status == GoalStatus.STATUS_ABORTED
     assert "the lidar sees an obstacle" in outcome.result.error_string
+
+
+@pytest.mark.parametrize("obstacle, motion, duration", [
+    (("leg", 0.42, 0.0), (0.3, 0.0, 0.0), 15.0),       # 2 cm/s, as with speed:=0.1
+    (("leg", 0.0, 0.30), (0.0, 0.0, -0.8), 10.0),      # a rear corner turns into it
+    (("wall", 0.31), (0.019, 0.0, 0.0), 1.0),          # a last bit of path that ends in it
+])
+def test_a_slow_or_short_motion_into_an_obstacle_stops(base, obstacle, motion, duration):
+    kind, *place = obstacle
+    base.put_leg(*place) if kind == "leg" else base.put_wall(*place)
+    handle, _ = drive_towards(base, *motion, duration)
+    outcome = wait(handle.get_result_async(), timeout=25.0)
+    assert outcome.status == GoalStatus.STATUS_ABORTED
+    assert "the lidar sees an obstacle" in outcome.result.error_string
+
+
+def test_the_way_back_to_the_path_is_checked_too(base):
+    """The path passes the leg with 4 cm to spare; the base starts 14 cm beside the path and cuts the corner."""
+    x, y, yaw = base.pose
+    c, s = math.cos(yaw), math.sin(yaw)
+    base.put_leg(0.32, 0.17)
+    time.sleep(0.2)
+    goal = trajectory_goal([x + 0.14 * s, y - 0.14 * c, yaw], 0.8 * c, 0.8 * s, 0.0, 2.0)
+    handle = wait(base.client.send_goal_async(goal))
+    outcome = wait(handle.get_result_async())
+    assert outcome.status == GoalStatus.STATUS_ABORTED
+    assert "the lidar sees an obstacle" in outcome.result.error_string
+
+
+def test_an_obstacle_that_flickers_does_not_let_the_base_creep_on(base):
+    base.flicker = True
+    base.put_leg(0.6, 0.0)
+    start = list(base.pose)
+    handle, _ = drive_towards(base, 1.0, 0.0, 0.0, 4.0)
+    outcome = wait(handle.get_result_async())
+    assert outcome.status == GoalStatus.STATUS_ABORTED
+    assert "the lidar sees an obstacle" in outcome.result.error_string
+    assert math.dist(start[:2], base.pose[:2]) < 0.27
+
+
+def test_cancel_and_a_new_goal_end_a_hold(base):
+    base.put_leg(0.6, 0.0)
+    held = lambda: base.factors and base.left_arm_factors()[-1] == 0.0      # noqa: E731
+    handle, _ = drive_towards(base, 1.0, 0.0, 0.0, 4.0)
+    wait_for(held)
+    wait(handle.cancel_goal_async())
+    assert wait(handle.get_result_async()).status == GoalStatus.STATUS_CANCELED
+    wait_for(lambda: base.left_arm_factors()[-1] == 1.0)
+
+    first, _ = drive_towards(base, 1.0, 0.0, 0.0, 4.0)
+    wait_for(held)
+    second, goal = drive_towards(base, -0.3, 0.0, 0.0, 2.0)
+    assert wait(first.get_result_async()).status == GoalStatus.STATUS_ABORTED
+    outcome = wait(second.get_result_async())
+    assert outcome.status == GoalStatus.STATUS_SUCCEEDED, outcome.result.error_string
+    assert math.dist(goal[:2], base.pose[:2]) < 0.04
+    assert base.events == []
 
 
 def test_the_base_does_not_drive_without_the_lidar(base):

@@ -54,7 +54,8 @@ at the power switch**.
 
 > **Before you start, know what does not stop by itself:**
 > - **The base** does not go through Nav2's collision monitor. It stops only for what the lidars see in its path, about
->   0.3 m above the floor: not for a tabletop, and not for someone who walks into it from the side.
+>   0.3 m above the floor: not for a tabletop, and not for someone who walks into it from the side. It also stops for
+>   the robot's own arm or cable when that hangs so low in the way: tie a broken arm up higher.
 > - **The lift** keeps going to its target when a motion is stopped, and always moves at its own 3 cm/s.
 
 ### 1. Set up (once)
