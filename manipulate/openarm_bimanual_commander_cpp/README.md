@@ -92,8 +92,9 @@ octomap beside the real obstacles. Goals may still name poses in `map`.
   before (`map` or `odom`). A pose given in a frame of the robot must first be transformed to one of these before the drive.
 - **The base does not pass Nav2's collision monitor.** Before and during the motion, the commander checks the rest of
   the path against `move_group`'s planning scene every 0.2 s, and stops when something is in the way. It only sees what
-  the planning scene has: people that no sensor of `move_group` sees do not stop the robot. The parameter
-  `stop_when_blocked` (default `true`) turns this off.
+  the planning scene has. The parameter `stop_when_blocked` (default `true`) turns this off. A motion that is blocked
+  before it starts ends with the status `Planning Failed`, as nothing has moved; one that is stopped on the way ends
+  with `Execution Failed`.
 - **The real lift does not stop with the rest**: it keeps going to its target.
 
 ---

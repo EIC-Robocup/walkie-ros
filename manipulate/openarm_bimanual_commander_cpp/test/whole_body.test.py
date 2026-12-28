@@ -206,8 +206,26 @@ class TestWholeBody(unittest.TestCase):
         self.set_wall(CollisionObject.ADD)
         result = self.client.wait(handle.get_result_async(), 30.0).result
         self.assertFalse(result.success)
+        self.assertEqual(result.status, 'Execution Failed')
         self.assert_base_stands()
         self.assertLess(self.client.hand('left')[0], WALL_X)
+
+    def test_an_obstacle_that_comes_before_the_motion_counts_as_a_failed_plan(self):
+        self.addCleanup(self.validity.release)
+        # Hold the path check at its first waypoint (see below), so that the wall comes after planning.
+        self.validity.hold_next(
+            lambda request: request.robot_state.multi_dof_joint_state.header.frame_id != '')
+        handle = self.client.send(self.client.go_to_pose, far_goal())
+        self.assertTrue(handle.accepted)
+        self.assertTrue(self.validity.wait_held(60.0), 'The commander did not check the path')
+        self.addCleanup(self.set_wall, CollisionObject.REMOVE)
+        self.set_wall(CollisionObject.ADD)
+        self.validity.release()
+        result = self.client.wait(handle.get_result_async(), 30.0).result
+        self.assertFalse(result.success)
+        self.assertEqual(result.status, 'Planning Failed')
+        self.assert_base_stands()
+        self.assertLess(math.hypot(*self.base()[:2]), 0.01)
 
     def test_a_cancel_stops_the_base(self):
         handle = self.client.send(self.client.go_to_pose, far_goal())

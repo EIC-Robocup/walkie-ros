@@ -1513,12 +1513,15 @@ public:
     }
 
     // End a goal whose motion did not finish: canceled if its client asked for that, otherwise aborted.
+    // Clients read "Planning Failed" as "nothing moved", so a plan that executePlan refused ends as that.
     template <typename GoalHandle, typename Result>
-    static void endUnfinished(const std::shared_ptr<GoalHandle> & goal_handle, const std::shared_ptr<Result> & result)
+    static void endUnfinished(const std::shared_ptr<GoalHandle> & goal_handle, const std::shared_ptr<Result> & result,
+                              const moveit::core::MoveItErrorCode & error)
     {
         const bool canceled = goal_handle->is_canceling();
+        const bool refused = error == moveit::core::MoveItErrorCode::MOTION_PLAN_INVALIDATED_BY_ENVIRONMENT_CHANGE;
         result->success = false;
-        result->status = canceled ? "Canceled" : "Execution Failed";
+        result->status = canceled ? "Canceled" : refused ? "Planning Failed" : "Execution Failed";
         if (canceled) goal_handle->canceled(result);
         else goal_handle->abort(result);
     }
@@ -2013,7 +2016,7 @@ public:
                     result->success = true; result->status = "Success";
                     goal_handle->succeed(result);
                 } else {
-                    endUnfinished(goal_handle, result);
+                    endUnfinished(goal_handle, result, err);
                 }
             }
         } else {
@@ -2162,14 +2165,16 @@ public:
         if (!plan_success) {
             result->success = false; result->status = "Planning Failed";
             goal_handle->abort(result);
-        } else if (executePlan(group, using_cartesian_result ? cartesian_traj : plan.trajectory,
-                               [&] { return goal_handle->is_canceling(); }) ==
-                   moveit::core::MoveItErrorCode::SUCCESS) {
+            return;
+        }
+        const auto err = executePlan(group, using_cartesian_result ? cartesian_traj : plan.trajectory,
+                                     [&] { return goal_handle->is_canceling(); });
+        if (err == moveit::core::MoveItErrorCode::SUCCESS) {
             flushPendingGraspRemovals();   // motion succeeded -> delete released grasp box(es)
             result->success = true; result->status = "Success";
             goal_handle->succeed(result);
         } else {
-            endUnfinished(goal_handle, result);
+            endUnfinished(goal_handle, result, err);
         }
     }
 
@@ -2272,7 +2277,7 @@ public:
                     result->success = true; result->status = "Success";
                     goal_handle->succeed(result);
                 } else {
-                    endUnfinished(goal_handle, result);
+                    endUnfinished(goal_handle, result, err);
                 }
             }
         } else {
@@ -2343,13 +2348,15 @@ public:
             storePlan(goal->group_name, plan);
             result->success = true; result->status = "Plan Only";
             goal_handle->succeed(result);
-        } else if (executePlan(group, plan.trajectory, [&] { return goal_handle->is_canceling(); }) ==
-                   moveit::core::MoveItErrorCode::SUCCESS) {
-            flushPendingGraspRemovals();
-            result->success = true; result->status = "Success";
-            goal_handle->succeed(result);
         } else {
-            endUnfinished(goal_handle, result);
+            const auto err = executePlan(group, plan.trajectory, [&] { return goal_handle->is_canceling(); });
+            if (err == moveit::core::MoveItErrorCode::SUCCESS) {
+                flushPendingGraspRemovals();
+                result->success = true; result->status = "Success";
+                goal_handle->succeed(result);
+            } else {
+                endUnfinished(goal_handle, result, err);
+            }
         }
     }
 
@@ -2648,7 +2655,7 @@ public:
                     RCLCPP_INFO(node_->get_logger(), "SetJointPosition succeeded for %s",
                                 goal->group_name.c_str());
                 } else {
-                    endUnfinished(goal_handle, result);
+                    endUnfinished(goal_handle, result, err);
                 }
             }
         } else {
