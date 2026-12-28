@@ -148,7 +148,7 @@ pixi run ros2 param set /right_freedrive_controller friction_alpha 0.2
 
 ??? info "Gravity model includes the hand"
     The KDL chain runs from `link0` to `link7`. KDL leaves out the segments
-    below the chain end: the hand (0.35 kg) and fingers (2 × 0.036 kg). That
+    below the chain end: the hand (0.265 kg) and fingers (2 × 0.036 kg). That
     underestimated joint 2 by about 2 N·m with the arm stretched out. In
     freedrive the arm sagged about 60° in 2 s in the simulation.
     `OpenArm_v10HW` now adds the inertia of everything below `kdl_end_link`

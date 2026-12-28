@@ -28,11 +28,14 @@ Ctrl+C ends freedrive: the arm holds its pose on
 
 > [!WARNING]
 > **Gravity below link 7 (hand, fingers).** KDL's chain ends at `link7`, so
-> the hand (0.35 kg) and fingers (2 × 0.036 kg) were missing from gravity
+> the hand (0.265 kg) and fingers (2 × 0.036 kg) were missing from gravity
 > compensation (about 2.5 N·m at J2 with the arm stretched out). This branch
 > adds them (`kdl_lump_subtree`, default `true`).
-> - Check the startup log for `added 0.422051 kg below openarm_<side>_link7`
+> - Check the startup log for `added 0.337051 kg below openarm_<side>_link7`
 >   on each arm. If it isn't there, J2 will sag in freedrive.
+> - The hand's mass and centre are fitted to one joint: right J7 needed
+>   0.68 N·m with link 7 horizontal (friction ±0.11 N·m), the old 0.35 kg at
+>   z = 0.03 m gave 0.86 and the hand rose. J1 to J6 are not identified.
 > - Still not in the model: the wrist camera and its bracket
 >   (`wristcam_bracket` has no inertial), cables. Expect a small sag at J2/J4
 >   until they get a mass in the URDF.
