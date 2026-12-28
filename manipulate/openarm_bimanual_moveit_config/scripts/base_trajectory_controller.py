@@ -12,12 +12,13 @@ Tracking: reference pose (linear interpolation of the trajectory) plus a feed-fo
 correction on the TF pose map -> base_footprint, rotated into the base frame and published as TwistStamped on
 /cmd_vel (twist_mux input; not checked by Nav2's collision monitor).
 
-Obstacles: with a scan_topic, the lidar's points are checked against the footprint along the next look_ahead seconds of
-the path, and at least LOOK_DISTANCE of it. While enough of them come within scan_margin of it, or while there is no
-scan, base and arms hold; after blocked_timeout the goal fails. Nav2's collision monitor is no option here: its fixed
-zones stop the base beside the furniture that a reach ends at. This check follows the path, so driving along or away
-from an obstacle is free. The lidar sees one plane (0.3 m above the floor): neither feet nor tabletops, but also the
-robot's own hand, held object or cable when it hangs that low outside the scan's range_min.
+Obstacles: with a scan_topic, the controller simulates where it will drive the base in the next look_ahead seconds, and
+for at least LOOK_DISTANCE, and checks the lidar's points against the footprint there. While enough of them come within
+scan_margin of it, or while there is no scan, base and arms hold; after blocked_timeout the goal fails. Nav2's collision
+monitor is no option here: its fixed zones stop the base beside the furniture that a reach ends at. This check follows
+the motion, so driving along or away from an obstacle is free. The lidar sees one plane (0.3 m above the floor): neither
+feet nor tabletops, but also the robot's own hand, held object or cable when it hangs that low outside the scan's
+range_min.
 
 Staying together: the arms do not wait for the base by themselves. The trajectory clock here slows down while the
 base is behind its reference (position error from slow_error to stop_error, heading error from slow_error_theta to
@@ -58,8 +59,10 @@ PERIOD = 0.02          # s, control period
 STOP_HOLD = 0.5        # s the arms stay paused after a failure: time for move_group to cancel them
 MOVE_GROUP_WAIT = 2.0  # s to look for a running move_group at startup
 FACTOR_STEP = 0.02     # smaller changes of the speed factor are not published
-LOOK_POSES = 10        # poses of the path ahead that are checked against the scan
-LOOK_DISTANCE = 0.15   # m of path to check at least, however slow it is (turns: at the corners of the base)
+LOOK_STEP = PERIOD     # s, step of the simulated motion that is checked against the scan (longer: brakes too late)
+LOOK_DISTANCE = 0.05   # m to look ahead at least, however slow the base is (turns: at its corners)
+LOOK_LIMIT = 4.0       # s to look ahead at most for that
+LOOK_SPACING = 0.02    # m between the poses that are checked
 CLOSER = 0.02          # m a point must come closer to be in the way: a point beside the base is not
 CLOSER_INSIDE = 0.005  # m, the same for a point that ends up inside the footprint
 MIN_POINTS = 4         # fewer points in the way are noise, as in Nav2's collision monitor
@@ -124,6 +127,11 @@ class BaseTrajectory:
         if t >= self.duration:
             return [0.0, 0.0, 0.0]
         return [(a - b) / (2 * h) for a, b in zip(self.pose(t + h), self.pose(t - h))]
+
+    def error(self, t, pose):
+        """How far `pose` is from the reference: (m, rad)."""
+        reference = self.pose(t)
+        return math.dist(reference[:2], pose[:2]), abs(_wrap(reference[2] - pose[2]))
 
 
 class BaseTrajectoryController(Node):
@@ -222,27 +230,29 @@ class BaseTrajectoryController(Node):
                       origin + ranges[:, None] * np.stack([np.cos(angles), np.sin(angles)], axis=1))
 
     def _way_ahead(self, trajectory, t, pose):
-        """The poses the base takes next, from `pose` at trajectory time t."""
-        reference = trajectory.pose(t)
-        # Where it stops if it brakes now; on its way there it may leave the path.
-        vx, vy, wz = (v * abs(v) / (2.0 * limit)
-                      for v, limit in zip(self._cmd, (self._max_accel, self._max_accel, self._max_alpha)))
-        c, s = math.cos(pose[2]), math.sin(pose[2])
-        way = [reference, (pose[0] + c * vx - s * vy, pose[1] + s * vx + c * vy, pose[2] + wz)]
-
-        def moved(end):
-            return math.dist(end[:2], reference[:2]) + FOOTPRINT_RADIUS * abs(end[2] - reference[2])
-        span = max(self._look_ahead, 0.1)
-        while t + span < trajectory.duration and moved(trajectory.pose(t + span)) < LOOK_DISTANCE:
-            span *= 2.0
-        error = (pose[0] - reference[0], pose[1] - reference[1], _wrap(pose[2] - reference[2]))
-        for step in range(1, LOOK_POSES + 1):
-            ahead = span * step / LOOK_POSES
-            # The proportional correction takes the present error back to zero like this.
-            left_xy, left_theta = math.exp(-self._kp_xy * ahead), math.exp(-self._kp_theta * ahead)
-            x, y, theta = trajectory.pose(t + ahead)
-            way.append((x + left_xy * error[0], y + left_xy * error[1], theta + left_theta * error[2]))
-        return way
+        """The poses the base takes next if nothing stops it: the control law of _run, simulated from `pose` at
+        trajectory time t with the present command and factor."""
+        def moved(a, b):
+            return math.dist(a[:2], b[:2]) + FOOTPRINT_RADIUS * abs(a[2] - b[2])
+        start, way = pose, [pose]
+        command, factor = self._cmd, self._factor
+        for step in range(1, round(LOOK_LIMIT / LOOK_STEP) + 1):
+            t = min(trajectory.duration, t + LOOK_STEP * factor)
+            factor = self._allowed_factor(trajectory, t, pose)
+            arrived = self._arrived(trajectory, t, pose)
+            wanted = (0.0, 0.0, 0.0) if arrived else self._wanted_command(trajectory, t, pose, factor)
+            command = self._slewed(command, wanted, LOOK_STEP)
+            c, s = math.cos(pose[2]), math.sin(pose[2])
+            pose = [pose[0] + (c * command[0] - s * command[1]) * LOOK_STEP,
+                    pose[1] + (s * command[0] + c * command[1]) * LOOK_STEP,
+                    pose[2] + command[2] * LOOK_STEP]
+            if moved(pose, way[-1]) >= LOOK_SPACING:
+                way.append(pose)
+            if arrived and not any(command):
+                break
+            if step * LOOK_STEP >= self._look_ahead and moved(pose, start) >= LOOK_DISTANCE:
+                break
+        return way + [pose]
 
     def _obstacle(self, trajectory, t, pose):
         """What keeps the base from driving on from `pose` at trajectory time t, or None."""
@@ -278,9 +288,13 @@ class BaseTrajectoryController(Node):
         now = time.monotonic()
         dt = PERIOD if self._last_t is None else min(max(now - self._last_t, 1e-3), 0.1)
         self._last_t = now
-        limits = (self._max_accel * dt, self._max_accel * dt, self._max_alpha * dt)
-        self._cmd = [c + max(-l, min(l, t - c)) for c, t, l in zip(self._cmd, (vx, vy, wz), limits)]
+        self._cmd = self._slewed(self._cmd, (vx, vy, wz), dt)
         self._send(*self._cmd)
+
+    def _slewed(self, command, wanted, dt):
+        """`command` changed towards `wanted` as far as the slew limits allow in dt."""
+        limits = (self._max_accel * dt, self._max_accel * dt, self._max_alpha * dt)
+        return [c + max(-l, min(l, w - c)) for c, w, l in zip(command, wanted, limits)]
 
     def _send(self, vx, vy, wz):
         msg = TwistStamped()
@@ -356,6 +370,7 @@ class BaseTrajectoryController(Node):
                 # hold instead of driving on blind; continue if the pose comes back in time
                 self._set_factor(0.0)
                 self._publish(0.0, 0.0, 0.0)
+                clear = 0.0        # the scans are not checked meanwhile
                 without_pose += dt
                 if without_pose > self._pose_timeout:
                     return Result.PATH_TOLERANCE_VIOLATED, (
@@ -374,7 +389,7 @@ class BaseTrajectoryController(Node):
             elif obstacle:
                 clear += dt
                 if clear > CLEAR_TIME:
-                    obstacle, blocked = None, 0.0
+                    obstacle = None
             if obstacle:
                 # hold; drive on if it leaves in time
                 self._set_factor(0.0)
@@ -384,28 +399,18 @@ class BaseTrajectoryController(Node):
                     return Result.PATH_TOLERANCE_VIOLATED, f"blocked for {self._blocked_timeout:.1f} s: {obstacle}"
                 time.sleep(PERIOD)
                 continue
+            blocked = max(0.0, blocked - dt)       # not to zero: an obstacle that comes and goes adds up
 
             # The controllers ran at the factor they had during this period, so the clock advances with the same one.
             t = min(trajectory.duration, t + dt * self._factor)
-            reference, planned = trajectory.pose(t), trajectory.velocity(t)
-            error_xy = math.hypot(reference[0] - pose[0], reference[1] - pose[1])
-            error_theta = abs(_wrap(reference[2] - pose[2]))
-            finished = t >= trajectory.duration
-            self._set_factor(1.0 if finished else self._allowed_factor(planned, error_xy, error_theta))
+            # _way_ahead simulates these three steps.
+            self._set_factor(self._allowed_factor(trajectory, t, pose))
+            self._publish(*self._wanted_command(trajectory, t, pose, self._factor))
+            if self._arrived(trajectory, t, pose):
+                return Result.SUCCESSFUL, ""
 
-            vx = planned[0] * self._factor + self._kp_xy * (reference[0] - pose[0])
-            vy = planned[1] * self._factor + self._kp_xy * (reference[1] - pose[1])
-            wz = planned[2] * self._factor + self._kp_theta * _wrap(reference[2] - pose[2])
-            speed = math.hypot(vx, vy)
-            if speed > self._max_speed:
-                vx, vy = vx * self._max_speed / speed, vy * self._max_speed / speed
-            wz = max(-self._max_omega, min(self._max_omega, wz))
-            c, s = math.cos(pose[2]), math.sin(pose[2])
-            self._publish(c * vx + s * vy, -s * vx + c * vy, wz)       # map -> base frame
-
-            if finished:
-                if error_xy < self._goal_tol_xy and error_theta < self._goal_tol_theta:
-                    return Result.SUCCESSFUL, ""
+            error_xy, error_theta = trajectory.error(t, pose)
+            if t >= trajectory.duration:
                 settling += dt
                 if settling > self._settle_time:
                     return Result.GOAL_TOLERANCE_VIOLATED, (
@@ -416,8 +421,29 @@ class BaseTrajectoryController(Node):
                     f"base stuck {error_xy:.3f} m and {error_theta:.3f} rad behind its path for {self._stall_time:.1f} s")
             time.sleep(PERIOD)
 
-    def _allowed_factor(self, planned, error_xy, error_theta):
-        """Speed factor for the planned base velocity and the tracking errors."""
+    def _arrived(self, trajectory, t, pose):
+        error_xy, error_theta = trajectory.error(t, pose)
+        return t >= trajectory.duration and error_xy < self._goal_tol_xy and error_theta < self._goal_tol_theta
+
+    def _wanted_command(self, trajectory, t, pose, factor):
+        """Velocity in the base frame that follows the trajectory from `pose` at trajectory time t."""
+        reference, planned = trajectory.pose(t), trajectory.velocity(t)
+        vx = planned[0] * factor + self._kp_xy * (reference[0] - pose[0])
+        vy = planned[1] * factor + self._kp_xy * (reference[1] - pose[1])
+        wz = planned[2] * factor + self._kp_theta * _wrap(reference[2] - pose[2])
+        speed = math.hypot(vx, vy)
+        if speed > self._max_speed:
+            vx, vy = vx * self._max_speed / speed, vy * self._max_speed / speed
+        wz = max(-self._max_omega, min(self._max_omega, wz))
+        c, s = math.cos(pose[2]), math.sin(pose[2])
+        return c * vx + s * vy, -s * vx + c * vy, wz
+
+    def _allowed_factor(self, trajectory, t, pose):
+        """Speed factor for the planned base velocity and the tracking errors; 1 at the end."""
+        if t >= trajectory.duration:
+            return 1.0
+        planned = trajectory.velocity(t)
+        error_xy, error_theta = trajectory.error(t, pose)
         factor = min(_ramp(error_xy, self._slow_xy, self._stop_xy),
                      _ramp(error_theta, self._slow_theta, self._stop_theta))
         # Below the speed limits, so that the correction can still catch up.

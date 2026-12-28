@@ -52,7 +52,7 @@ class SimulatedBase(Node):
         self.create_timer(PERIOD, self.step)
         self.obstacle = []                 # points the lidar sees, in the map frame
         self.lidar_works = True
-        self.flicker = False               # the lidar sees the obstacle only in every second scan
+        self.seen_every = 1                # 2: the lidar sees the obstacle only in every second scan
         self.scans = 0
         self.scan = self.create_publisher(LaserScan, "/scan", 10)
         self.create_timer(1.0 / 15.0, self.publish_scan)
@@ -64,7 +64,7 @@ class SimulatedBase(Node):
         scan = LaserScan(angle_min=-math.pi, angle_max=math.pi, angle_increment=0.001, range_min=0.3, range_max=25.0)
         scan.header.stamp, scan.header.frame_id = self.get_clock().now().to_msg(), "lidar"
         ranges = [math.inf] * 6284
-        for x, y in [] if self.flicker and self.scans % 2 else self.obstacle:
+        for x, y in self.obstacle if self.scans % self.seen_every == 0 else []:
             dx, dy = x - self.pose[0], y - self.pose[1]
             angle = math.atan2(dy, dx) - self.pose[2] - LIDAR_YAW
             ranges[int((math.remainder(angle, 2.0 * math.pi) + math.pi) / 0.001)] = math.hypot(dx, dy)
@@ -110,12 +110,20 @@ class SimulatedBase(Node):
         return [factor for name, factor in self.factors if name == CONTROLLERS[0]]
 
 
-def start_controller(node):
-    node.process = subprocess.Popen([sys.executable, SCRIPT, "--ros-args", "-p", "scan_topic:=/scan"])
+# The limits moveit_only.launch.py gives the controller on the robot; the other tests use its own defaults.
+REAL_ROBOT = pytest.mark.parametrize(
+    "base", [{"max_speed": 0.2, "max_omega": 0.4, "max_accel": 0.3, "max_alpha": 0.6}], ids=["real_robot"],
+    indirect=True)
+
+
+def start_controller(node, limits={}):
+    parameters = {"scan_topic": "/scan", **limits}
+    node.process = subprocess.Popen([sys.executable, SCRIPT, "--ros-args", *(
+        arg for name, value in parameters.items() for arg in ("-p", f"{name}:={value}"))])
 
 
 @pytest.fixture
-def base(monkeypatch):
+def base(monkeypatch, request):
     # Not the shell's domain: a robot or simulation there would obey this test's /cmd_vel and "stop".
     monkeypatch.setenv("ROS_DOMAIN_ID", str(60 + os.getpid() % 15))
     rclpy.init()
@@ -124,7 +132,7 @@ def base(monkeypatch):
     executor.add_node(node)
     thread = threading.Thread(target=executor.spin, daemon=True)
     thread.start()
-    start_controller(node)
+    start_controller(node, getattr(request, "param", {}))
     try:
         assert node.client.wait_for_server(timeout_sec=20.0), "the action server did not start"
         wait_for(lambda: node.count_publishers("/lift_controller/speed_scaling_input") == 1)
@@ -156,20 +164,27 @@ def wait(future, timeout=20.0):
 def send(base, dx, dy, dtheta, duration):
     """Sends a straight motion relative to where the base is; returns the goal handle and the goal pose."""
     start = list(base.pose)
-    handle = wait(base.client.send_goal_async(trajectory_goal(start, dx, dy, dtheta, duration)))
-    assert handle.accepted
-    return handle, [start[0] + dx, start[1] + dy, start[2] + dtheta]
-
-
-def trajectory_goal(start, dx, dy, dtheta, duration):
     goal_pose = [start[0] + dx, start[1] + dy, start[2] + dtheta]
+    return send_points(base, [(0.0, start), (duration, goal_pose)]), goal_pose
+
+
+def send_points(base, points):
+    """Sends a trajectory of (time, pose in the map frame); returns the goal handle."""
     goal = FollowJointTrajectory.Goal()
     goal.trajectory.joint_names = JOINTS
-    for t, (x, y, theta) in ((0.0, start), (duration, goal_pose)):
+    for t, (x, y, theta) in points:
         point = JointTrajectoryPoint(positions=[x, y, math.atan2(math.sin(theta), math.cos(theta))])
         point.time_from_start.sec, point.time_from_start.nanosec = int(t), int((t % 1.0) * 1e9)
         goal.trajectory.points.append(point)
-    return goal
+    handle = wait(base.client.send_goal_async(goal))
+    assert handle.accepted
+    return handle
+
+
+def in_map(pose, ahead, left):
+    """The pose that far in front and to the left of another one, with the same heading."""
+    c, s = math.cos(pose[2]), math.sin(pose[2])
+    return [pose[0] + c * ahead - s * left, pose[1] + s * ahead + c * left, pose[2]]
 
 
 def test_follows_the_path_and_leaves_the_arms_at_full_speed(base):
@@ -307,35 +322,71 @@ def test_a_turn_into_an_obstacle_stops(base):
     assert "the lidar sees an obstacle" in outcome.result.error_string
 
 
-@pytest.mark.parametrize("obstacle, motion, duration", [
-    (("leg", 0.42, 0.0), (0.3, 0.0, 0.0), 15.0),       # 2 cm/s, as with speed:=0.1
-    (("leg", 0.0, 0.30), (0.0, 0.0, -0.8), 10.0),      # a rear corner turns into it
-    (("wall", 0.31), (0.019, 0.0, 0.0), 1.0),          # a last bit of path that ends in it
+@pytest.mark.parametrize("obstacle, motion, duration, room", [
+    (("leg", 0.42, 0.0), (0.3, 0.0, 0.0), 15.0, 0.09),       # 2 cm/s, as with speed:=0.1
+    (("leg", 0.0, 0.30), (0.0, 0.0, -0.8), 10.0, 0.7),       # a rear corner turns into it
+    (("wall", 0.31), (0.019, 0.0, 0.0), 1.0, 0.01),          # a last bit of path that ends in it
 ])
-def test_a_slow_or_short_motion_into_an_obstacle_stops(base, obstacle, motion, duration):
+def test_a_slow_or_short_motion_into_an_obstacle_stops(base, obstacle, motion, duration, room):
+    start = list(base.pose)
     kind, *place = obstacle
     base.put_leg(*place) if kind == "leg" else base.put_wall(*place)
     handle, _ = drive_towards(base, *motion, duration)
     outcome = wait(handle.get_result_async(), timeout=25.0)
     assert outcome.status == GoalStatus.STATUS_ABORTED
     assert "the lidar sees an obstacle" in outcome.result.error_string
+    assert math.dist(start[:2], base.pose[:2]) + abs(start[2] - base.pose[2]) < room       # m or rad
 
 
-def test_the_way_back_to_the_path_is_checked_too(base):
-    """The path passes the leg with 4 cm to spare; the base starts 14 cm beside the path and cuts the corner."""
-    x, y, yaw = base.pose
-    c, s = math.cos(yaw), math.sin(yaw)
-    base.put_leg(0.32, 0.17)
+@pytest.mark.parametrize("leg, path", [
+    # The path passes the leg with 4 cm to spare; the base cuts the corner.
+    ((0.32, 0.17), [(0.0, 0.0), (2.0, 0.8)]),
+    # A short drive, then the lift goes on for a while.
+    ((0.34, 0.13), [(0.0, 0.0), (0.5, 0.14), (12.0, 0.14)]),
+])
+def test_the_way_back_to_the_path_is_checked_too(base, leg, path):
+    start = in_map(base.pose, 0.0, -0.14)       # the base stands 14 cm beside its path
+    base.put_leg(*leg)
     time.sleep(0.2)
-    goal = trajectory_goal([x + 0.14 * s, y - 0.14 * c, yaw], 0.8 * c, 0.8 * s, 0.0, 2.0)
-    handle = wait(base.client.send_goal_async(goal))
+    handle = send_points(base, [(t, in_map(start, ahead, 0.0)) for t, ahead in path])
     outcome = wait(handle.get_result_async())
     assert outcome.status == GoalStatus.STATUS_ABORTED
     assert "the lidar sees an obstacle" in outcome.result.error_string
 
 
-def test_an_obstacle_that_flickers_does_not_let_the_base_creep_on(base):
-    base.flicker = True
+@REAL_ROBOT
+def test_a_goal_just_in_front_of_furniture_is_reached(base):
+    """At full speed. The plan brakes with 0.4 m/s2 and the base with 0.3, so it drives 1 to 2 cm too far and back."""
+    start, points = list(base.pose), []
+    for i in range(64):                         # 0.4 m, ramps of 0.4 s at 0.16 m/s
+        t = 0.05 * i
+        ramp, rest = min(t, 0.4), min(max(2.9 - t, 0.0), 0.4)
+        points.append((t, in_map(start, 0.2 * ramp ** 2 + 0.16 * min(max(t - 0.4, 0.0), 2.1)
+                                 + (0.2 * (0.16 - rest ** 2) if t > 2.5 else 0.0), 0.0)))
+    goal = points[-1][1]
+    base.put_wall(math.dist(start[:2], goal[:2]) + 0.30 + 0.06)
+    outcome = wait(send_points(base, points).get_result_async())
+    assert outcome.status == GoalStatus.STATUS_SUCCEEDED, outcome.result.error_string
+    assert min(base.left_arm_factors(), default=1.0) > 0.0
+    assert math.dist(start[:2], base.pose[:2]) < math.dist(start[:2], goal[:2]) + 0.025
+
+
+@REAL_ROBOT
+def test_someone_behind_the_base_does_not_keep_it_from_driving_on(base):
+    """While it held it rolled past the point of its path where it stopped following; it does not go back there."""
+    handle, goal = drive_towards(base, 0.6, 0.0, 0.0, 4.0)
+    time.sleep(1.5)
+    base.put_leg(0.5, 0.0)
+    wait_for(lambda: base.command == (0.0, 0.0, 0.0) and base.left_arm_factors()[-1] == 0.0)
+    base.put_leg(-0.35, 0.0)
+    outcome = wait(handle.get_result_async())
+    assert outcome.status == GoalStatus.STATUS_SUCCEEDED, outcome.result.error_string
+    assert math.dist(goal[:2], base.pose[:2]) < 0.04
+
+
+@pytest.mark.parametrize("seen_every", [2, 6])
+def test_an_obstacle_that_flickers_does_not_let_the_base_creep_on(base, seen_every):
+    base.seen_every = seen_every
     base.put_leg(0.6, 0.0)
     start = list(base.pose)
     handle, _ = drive_towards(base, 1.0, 0.0, 0.0, 4.0)
