@@ -515,6 +515,19 @@ def test_a_few_stray_points_beside_a_blind_spot_do_not_add_up(base):
     assert min(base.left_arm_factors(), default=1.0) > 0.0
 
 
+def test_lone_points_seen_one_after_another_in_a_blind_spot_are_not_remembered(base):
+    base.blind_spots = False
+    for left in np.arange(-0.05, 0.06, 0.02):
+        base.obstacle = [in_map(base.pose, 0.42, left)[:2]]
+        time.sleep(0.3)
+    base.obstacle = []
+    handle, goal = drive_towards(base, 0.3, 0.0, 0.0, 3.0)
+    outcome = wait(handle.get_result_async())
+    assert outcome.status == GoalStatus.STATUS_SUCCEEDED, outcome.result.error_string
+    assert math.dist(goal[:2], base.pose[:2]) < 0.04
+    assert min(base.left_arm_factors(), default=1.0) > 0.0
+
+
 def test_an_obstacle_out_of_the_lidars_sight_counts_for_the_next_goal_too(base):
     base.put_thin_leg(0.0, -0.41)
     handle, _ = drive_towards(base, 0.0, -0.1, 0.0, 2.0)

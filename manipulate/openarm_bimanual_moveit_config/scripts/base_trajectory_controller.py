@@ -19,7 +19,8 @@ monitor is no option here: its fixed zones stop the base beside the furniture th
 the motion, so driving along or away from an obstacle is free. The lidar sees one plane (0.3 m above the floor): neither
 feet nor tabletops, but also the robot's own hand, held object or cable when it hangs that low outside the scan's
 range_min. It also has blind spots around the base (_hidden). What was seen before it got into one is remembered until the
-base has moved away from it; what already stood there when the node started is not known.
+base has moved away from it or a lidar sees something behind it; what already stood there when the node started is not
+known.
 
 Staying together: the arms do not wait for the base by themselves. The trajectory clock here slows down while the
 base is behind its reference (position error from slow_error to stop_error, heading error from slow_error_theta to
