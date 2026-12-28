@@ -771,9 +771,21 @@ and arms. The base then ends within 3 cm and 0.05 rad of its goal; send the pose
 again to the arm + lift group for the last centimetres.
 
 !!! warning "The base bypasses Nav2's collision monitor"
-    The commander checks the rest of the path against MoveIt's planning scene
-    every 0.2 s and stops the motion when it is blocked. It does not see people
-    or objects that are not in that scene.
+    Two checks replace it, and neither one makes the robot safe around people:
+
+    - The commander checks the rest of the path against MoveIt's planning scene
+      every 0.2 s and stops the motion when it is blocked. It sees only what is
+      in that scene.
+    - `base_trajectory_controller` checks the base's next second of path against
+      `/scan`. It holds base, lift and arms while something is in the way, and
+      gives up after 5 s. The lidars see one plane about 0.3 m above the floor:
+      no tabletops, no low objects. Something that comes at the robot from
+      outside its path does not stop it. `/scan` has nothing within 0.3 m of the
+      base's center. Without a scan for 1 s, the base does not drive.
+
+    The lidar check runs with `hardware_type:=real_robot` and
+    `hardware_type:=mujoco`. The real lift does not hold: it goes on to its
+    target.
 
 ### From your own node
 
@@ -802,7 +814,7 @@ The markers of the interactive MonoPi demo (`walkie_monopi_demo`, see
       `TwistStamped` on `/cmd_vel`, the `twist_mux` input `common` (priority 5,
       below Nav2, joystick and keyboard). It bypasses Nav2's velocity smoother
       and collision monitor, which would stop the base next to the furniture
-      it must reach.
+      it must reach. It does not check the lidar either.
     - Lift and arms: every cycle (50 Hz), the point 0.1 s ahead on the clock goes
       to each `FollowJointTrajectory` controller's `joint_trajectory` topic.
 
@@ -865,7 +877,8 @@ planned or commanded. Secure it first, because it still hangs on the lift.
 
 !!! warning "The base bypasses the collision monitor"
     Whole-body motions drive the wheels through `/cmd_vel`, which does not pass
-    Nav2's collision monitor. Keep someone at the power switch. An
+    Nav2's collision monitor. The base stops only for what the lidars see in its
+    path, about 0.3 m above the floor. Keep someone at the power switch. An
     earlier version ran on the real robot with the right arm only; the current
     speed, plan-only and camera margin changes were tested with a fake robot.
 

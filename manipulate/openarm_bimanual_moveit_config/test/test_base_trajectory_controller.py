@@ -20,6 +20,7 @@ import rclpy
 from rclpy.action import ActionClient
 from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
+from sensor_msgs.msg import LaserScan
 from std_msgs.msg import String
 from tf2_ros import TransformBroadcaster
 from trajectory_msgs.msg import JointTrajectoryPoint
@@ -48,6 +49,29 @@ class SimulatedBase(Node):
                                      lambda m, name=name: self.factors.append((name, m.factor)), 10)
         self.client = ActionClient(self, FollowJointTrajectory, "/base_controller/follow_joint_trajectory")
         self.create_timer(PERIOD, self.step)
+        self.obstacle = []                 # points the lidar sees, in the map frame
+        self.lidar_works = True
+        self.scan = self.create_publisher(LaserScan, "/scan", 10)
+        self.create_timer(1.0 / 15.0, self.publish_scan)
+
+    def publish_scan(self):
+        if not self.lidar_works:
+            return
+        scan = LaserScan(angle_min=-math.pi, angle_max=math.pi, angle_increment=0.001, range_min=0.3, range_max=25.0)
+        scan.header.stamp, scan.header.frame_id = self.get_clock().now().to_msg(), "base_footprint"
+        ranges = [math.inf] * 6284
+        for x, y in self.obstacle:
+            dx, dy = x - self.pose[0], y - self.pose[1]
+            angle = math.atan2(dy, dx) - self.pose[2]
+            ranges[int((math.remainder(angle, 2.0 * math.pi) + math.pi) / 0.001)] = math.hypot(dx, dy)
+        scan.ranges = ranges
+        self.scan.publish(scan)
+
+    def put_leg(self, ahead, left):
+        """Stands a table leg (or a person's) that far in front and to the left of the base."""
+        c, s = math.cos(self.pose[2]), math.sin(self.pose[2])
+        x, y = self.pose[0] + c * ahead - s * left, self.pose[1] + s * ahead + c * left
+        self.obstacle = [(x + 0.03 * math.cos(a), y + 0.03 * math.sin(a)) for a in range(20)]
 
     def on_command(self, msg):
         self.command = (msg.twist.linear.x, msg.twist.linear.y, msg.twist.angular.z)
@@ -72,7 +96,7 @@ class SimulatedBase(Node):
 
 
 def start_controller(node):
-    node.process = subprocess.Popen([sys.executable, SCRIPT])
+    node.process = subprocess.Popen([sys.executable, SCRIPT, "--ros-args", "-p", "scan_topic:=/scan"])
 
 
 @pytest.fixture
@@ -89,7 +113,7 @@ def base(monkeypatch):
     try:
         assert node.client.wait_for_server(timeout_sec=20.0), "the action server did not start"
         wait_for(lambda: node.count_publishers("/lift_controller/speed_scaling_input") == 1)
-        wait_for(lambda: node.count_subscribers("/tf") >= 1)
+        wait_for(lambda: node.count_subscribers("/tf") >= 1 and node.count_subscribers("/scan") == 1)
         time.sleep(0.5)          # its TF buffer
         node.events.clear()      # the stop at startup
         node.factors.clear()
@@ -205,6 +229,81 @@ def test_a_short_pose_gap_only_pauses(base):
     outcome = wait(handle.get_result_async())
     assert outcome.status == GoalStatus.STATUS_SUCCEEDED, outcome.result.error_string
     assert base.events == []
+
+
+def drive_towards(base, dx, dy, dtheta, duration):
+    """Like send, with dx and dy along the axes of the base."""
+    c, s = math.cos(base.pose[2]), math.sin(base.pose[2])
+    return send(base, c * dx - s * dy, s * dx + c * dy, dtheta, duration)
+
+
+def test_an_obstacle_in_the_path_stops_the_base_before_it(base):
+    start = list(base.pose)
+    base.put_leg(1.2, 0.1)
+    handle, _ = drive_towards(base, 1.5, 0.0, 0.0, 4.0)
+    outcome = wait(handle.get_result_async())
+    assert outcome.status == GoalStatus.STATUS_ABORTED
+    assert "the lidar sees an obstacle" in outcome.result.error_string
+    assert base.events == ["stop"]
+    assert base.command == (0.0, 0.0, 0.0)
+    # The front of the base is 0.28 m ahead of its center there, and the leg's near side 1.17 m.
+    assert 0.3 < math.dist(start[:2], base.pose[:2]) < 0.87
+
+
+def test_someone_who_steps_aside_only_pauses_the_motion(base):
+    handle, goal = drive_towards(base, 1.0, 0.0, 0.0, 6.0)
+    time.sleep(1.5)
+    assert base.command[0] > 0.1
+    base.put_leg(0.6, 0.0)
+    wait_for(lambda: base.command == (0.0, 0.0, 0.0) and base.left_arm_factors()[-1] == 0.0)
+    time.sleep(0.5)
+    assert base.command == (0.0, 0.0, 0.0)
+    base.obstacle = []
+    outcome = wait(handle.get_result_async())
+    assert outcome.status == GoalStatus.STATUS_SUCCEEDED, outcome.result.error_string
+    assert math.dist(goal[:2], base.pose[:2]) < 0.04
+    assert base.events == []
+
+
+@pytest.mark.parametrize("leg, motion", [
+    ((0.0, 0.32), (0.5, 0.0)),        # 5 cm beside the base, which drives along it
+    ((0.36, 0.0), (-0.5, 0.0)),       # close in front, and the base drives away
+    ((0.0, 0.62), (0.0, 0.3)),        # the goal is beside it, as beside a table
+])
+def test_an_obstacle_beside_the_path_does_not_matter(base, leg, motion):
+    base.put_leg(*leg)
+    handle, goal = drive_towards(base, *motion, 0.0, 3.0)
+    outcome = wait(handle.get_result_async())
+    assert outcome.status == GoalStatus.STATUS_SUCCEEDED, outcome.result.error_string
+    assert math.dist(goal[:2], base.pose[:2]) < 0.04
+    assert min(base.left_arm_factors(), default=1.0) > 0.0
+
+
+def test_a_turn_into_an_obstacle_stops(base):
+    base.put_leg(0.0, 0.30)
+    handle, _ = send(base, 0.0, 0.0, 1.5, 4.0)
+    outcome = wait(handle.get_result_async())
+    assert outcome.status == GoalStatus.STATUS_ABORTED
+    assert "the lidar sees an obstacle" in outcome.result.error_string
+
+
+def test_the_base_does_not_drive_without_the_lidar(base):
+    base.lidar_works = False
+    time.sleep(1.2)
+    start = list(base.pose)
+    handle, _ = send(base, 0.5, 0.0, 0.0, 3.0)
+    outcome = wait(handle.get_result_async())
+    assert outcome.status == GoalStatus.STATUS_ABORTED
+    assert "no lidar scan" in outcome.result.error_string
+    assert math.dist(start[:2], base.pose[:2]) < 0.001
+
+
+def test_a_plan_that_leaves_the_base_does_not_need_the_lidar(base):
+    base.lidar_works = False
+    time.sleep(1.2)
+    handle, _ = send(base, 0.0, 0.0, 0.0, 1.0)
+    outcome = wait(handle.get_result_async())
+    assert outcome.status == GoalStatus.STATUS_SUCCEEDED, outcome.result.error_string
 
 
 def test_cancel_brakes_without_a_velocity_step(base):

@@ -37,7 +37,8 @@ the optimizer started. `use_monopi:=true` starts `monopi_ik_server` and makes th
 To move the base too, start both launch files with `map_frame:=odom`. Goals may still name poses in `map`. The default
 of `moveit_hybrid.launch.py` in MuJoCo is `map`, where a localization correction leaves the octomap beside the real
 obstacles; on the real robot it is no map frame at all. The base does not pass Nav2's collision monitor;
-the commander stops the motion when `move_group`'s planning scene blocks the rest of the path. See
+the commander stops the motion when `move_group`'s planning scene blocks the rest of the path, and the base controller
+when the lidars see something in the base's path. See
 [Whole-body goals](../openarm_bimanual_commander_cpp/README.md#whole-body-goals).
 
 So with `use_monopi` the commander never does less than before; it tries MonoPi first. The parameter is read
@@ -52,7 +53,8 @@ Drag Walkie's hands and base in RViz, and MonoPi plans and runs the motion. One 
 at the power switch**.
 
 > **Before you start, know what does not stop by itself:**
-> - **The base** does not go through Nav2's collision monitor, so it does not stop for people.
+> - **The base** does not go through Nav2's collision monitor. It stops only for what the lidars see in its path, about
+>   0.3 m above the floor: not for a tabletop, and not for someone who walks into it from the side.
 > - **The lift** keeps going to its target when a motion is stopped, and always moves at its own 3 cm/s.
 
 ### 1. Set up (once)

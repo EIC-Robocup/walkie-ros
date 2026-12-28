@@ -8,7 +8,8 @@ markers (right-click: Plan & Execute, Mode: arm + lift, Mode: whole body). Bring
 
 Differences from monopi_demo.launch.py: no simulation; everything is planned in the wheel odometry frame (odom), so
 Nav2 is not needed and AMCL corrections cannot move the goal; slow by default; no automatic lift or head motion;
-no motion while an arm motor sends no feedback. The base does not pass Nav2's collision monitor.
+no motion while an arm motor sends no feedback. The base does not pass Nav2's collision monitor: it stops only for what
+the lidars see in its path (/scan, one plane about 0.3 m above the floor), and does not drive without them.
 
 How to use it: simulation/monopi_demo/README.md.
 """

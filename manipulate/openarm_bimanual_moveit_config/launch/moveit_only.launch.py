@@ -200,6 +200,9 @@ def _make_nodes(context: LaunchContext, hardware_type_lc,
         base_params = {"map_frame": map_frame, "use_sim_time": use_sim_time}
         if hardware_type == "real_robot":
             base_params.update({"max_speed": 0.2, "max_omega": 0.4, "max_accel": 0.3, "max_alpha": 0.6})
+        if hardware_type in ("real_robot", "mujoco"):
+            # Stops the base for what the lidar sees in its path. The other backends publish no usable /scan.
+            base_params["scan_topic"] = "/scan"
         nodes.append(Node(
             package="openarm_bimanual_moveit_config",
             executable="base_trajectory_controller.py",

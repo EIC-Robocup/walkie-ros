@@ -12,6 +12,12 @@ Tracking: reference pose (linear interpolation of the trajectory) plus a feed-fo
 correction on the TF pose map -> base_footprint, rotated into the base frame and published as TwistStamped on
 /cmd_vel (twist_mux input; not checked by Nav2's collision monitor).
 
+Obstacles: with a scan_topic, the lidar's points are checked against the footprint along the next look_ahead seconds of
+the path. While enough of them come within scan_margin of it, or while there is no scan, base and arms hold; after
+blocked_timeout the goal fails. Nav2's collision monitor is no option here: its fixed zones stop the base beside the
+furniture that a reach ends at. This check follows the path, so driving along or away from an obstacle is free.
+The lidar sees one plane (0.3 m above the floor): neither feet nor tabletops.
+
 Staying together: the arms do not wait for the base by themselves. The trajectory clock here slows down while the
 base is behind its reference (position error from slow_error to stop_error, heading error from slow_error_theta to
 stop_error_theta) and where the plan is faster than the base may drive. The same factor goes to every controller in
@@ -30,6 +36,7 @@ import signal
 import threading
 import time
 
+import numpy as np
 import rclpy
 from control_msgs.action import FollowJointTrajectory
 from control_msgs.msg import SpeedScalingFactor
@@ -38,9 +45,10 @@ from rclpy.action import ActionServer, CancelResponse, GoalResponse
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
-from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from rclpy.signals import SignalHandlerOptions
 from rclpy.time import Time
+from sensor_msgs.msg import LaserScan
 from std_msgs.msg import String
 from tf2_ros import Buffer, TransformException, TransformListener
 
@@ -49,6 +57,14 @@ PERIOD = 0.02          # s, control period
 STOP_HOLD = 0.5        # s the arms stay paused after a failure: time for move_group to cancel them
 MOVE_GROUP_WAIT = 2.0  # s to look for a running move_group at startup
 FACTOR_STEP = 0.02     # smaller changes of the speed factor are not published
+LOOK_STEP = 0.1        # s between the poses of the path that are checked against the scan
+CLOSER = 0.02          # m a point must come closer to be in the way: a point beside the base is not
+MIN_POINTS = 4         # fewer points in the way are noise, as in Nav2's collision monitor
+# Outline of the base (convex, counterclockwise): FootprintApproach of Nav2's collision monitor.
+FOOTPRINT = np.array([
+    (0.300, 0.000), (0.275, 0.120), (0.180, 0.210), (0.133, 0.239), (-0.205, 0.239), (-0.285, 0.159),
+    (-0.285, -0.159), (-0.205, -0.239), (0.133, -0.239), (0.180, -0.210), (0.275, -0.120)])
+FOOTPRINT_RADIUS = 0.35   # m from the base's center to its farthest corner (0.33), and a little more
 
 
 def _wrap(a):
@@ -64,6 +80,17 @@ def _ramp(error, slow, stop):
     return min(1.0, max(0.0, (stop - error) / (stop - slow)))
 
 
+def _clearance(points, pose):
+    """How far each point (N x 2) is outside the footprint of a base at `pose`, in m; negative inside it.
+
+    The distance to the nearest line through an edge, so up to a few centimetres too small beside a corner."""
+    c, s = math.cos(pose[2]), math.sin(pose[2])
+    in_base = (points - pose[:2]) @ np.array([[c, -s], [s, c]])
+    edges = np.roll(FOOTPRINT, -1, axis=0) - FOOTPRINT
+    outward = np.stack([edges[:, 1], -edges[:, 0]], axis=1) / np.linalg.norm(edges, axis=1)[:, None]
+    return np.max(in_base @ outward.T - np.sum(FOOTPRINT * outward, axis=1), axis=1)
+
+
 class BaseTrajectory:
     """The base part of a trajectory, interpolated linearly. Joints missing from it stay at `start`."""
 
@@ -75,6 +102,8 @@ class BaseTrajectory:
         for previous, point in zip(self.points, self.points[1:]):
             point[2] = previous[2] + _wrap(point[2] - previous[2])
         self.duration = self.times[-1]
+        self.drives = any(math.dist(p[:2], start[:2]) > 0.01 or abs(_wrap(p[2] - start[2])) > 0.01
+                          for p in self.points)
 
     def pose(self, t):
         if t <= self.times[0]:
@@ -113,6 +142,13 @@ class BaseTrajectoryController(Node):
         self._last_t = None
         self._tf = Buffer()
         TransformListener(self._tf, self)
+        scan_topic = p("scan_topic", "")               # "": no obstacle check
+        self._look_ahead, self._scan_margin = p("look_ahead", 1.0), p("scan_margin", 0.03)       # s, m
+        self._scan_timeout, self._blocked_timeout = p("scan_timeout", 1.0), p("blocked_timeout", 5.0)
+        self._check_scan = bool(scan_topic)
+        self._scan = None                              # (time it came, its points in the map frame)
+        if self._check_scan:
+            self.create_subscription(LaserScan, scan_topic, self._on_scan, qos_profile_sensor_data)
         self._pub = self.create_publisher(TwistStamped, p("cmd_vel_topic", "/cmd_vel"), 10)
         self._stop_pub = self.create_publisher(String, "/trajectory_execution_event", 10)
         latched = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
@@ -162,6 +198,42 @@ class BaseTrajectoryController(Node):
         if 0.0 < self._max_tf_age < age:
             return None
         return [tf.transform.translation.x, tf.transform.translation.y, _yaw(tf.transform.rotation)]
+
+    def _on_scan(self, scan):
+        """Keeps the points of a scan in the map frame. Its own frame is level."""
+        try:
+            try:
+                tf = self._tf.lookup_transform(self._map_frame, scan.header.frame_id, Time.from_msg(scan.header.stamp))
+            except TransformException:       # often the scan is a little ahead of the odometry
+                tf = self._tf.lookup_transform(self._map_frame, scan.header.frame_id, Time())
+        except TransformException:
+            return
+        ranges = np.asarray(scan.ranges)
+        angles = scan.angle_min + scan.angle_increment * np.arange(len(ranges)) + _yaw(tf.transform.rotation)
+        hit = np.isfinite(ranges) & (ranges >= scan.range_min) & (ranges <= scan.range_max)
+        ranges, angles = ranges[hit], angles[hit]
+        origin = (tf.transform.translation.x, tf.transform.translation.y)
+        self._scan = (time.monotonic(), origin + ranges[:, None] * np.stack([np.cos(angles), np.sin(angles)], axis=1))
+
+    def _obstacle(self, trajectory, t, pose):
+        """What keeps the base from driving on from `pose` at trajectory time t, or None."""
+        if not self._check_scan or not trajectory.drives:
+            return None
+        came, points = self._scan or (-math.inf, None)
+        if time.monotonic() - came > self._scan_timeout:
+            return f"no lidar scan for {self._scan_timeout:.1f} s"
+        path = [trajectory.pose(t + step * LOOK_STEP)
+                for step in range(1, int(round(self._look_ahead / LOOK_STEP)) + 1)]
+        # Only the points in reach: checking a whole scan takes most of a control period.
+        reach = FOOTPRINT_RADIUS + self._scan_margin + max(math.dist(p[:2], pose[:2]) for p in path)
+        points = points[np.sum((points - pose[:2]) ** 2, axis=1) < reach ** 2]
+        now = _clearance(points, pose)
+        for ahead_pose in path:
+            ahead = _clearance(points, ahead_pose)
+            in_the_way = (ahead < self._scan_margin) & (ahead < now - CLOSER)
+            if np.count_nonzero(in_the_way) >= MIN_POINTS:
+                return f"the lidar sees an obstacle in the path, {max(0.0, now[in_the_way].min()):.2f} m from the base"
+        return None
 
     def _set_factor(self, factor):
         """Sends the speed factor to the arm and lift controllers; self._factor is the one they have."""
@@ -237,7 +309,7 @@ class BaseTrajectoryController(Node):
         trajectory = None
         t = 0.0                    # trajectory clock
         last = clock.now()
-        without_pose = stalled = settling = 0.0      # s
+        without_pose = blocked = stalled = settling = 0.0      # s
         error_xy = error_theta = 0.0
         while True:
             if goal_handle.is_cancel_requested:
@@ -264,6 +336,20 @@ class BaseTrajectoryController(Node):
             without_pose = 0.0
             if trajectory is None:
                 trajectory = BaseTrajectory(goal_handle.request.trajectory, pose)
+
+            obstacle = self._obstacle(trajectory, t, pose)
+            if obstacle:
+                # hold; drive on if it leaves in time
+                if blocked == 0.0:
+                    self.get_logger().warning(f"holding: {obstacle}")
+                self._set_factor(0.0)
+                self._publish(0.0, 0.0, 0.0)
+                blocked += max(dt, 1e-6)
+                if blocked > self._blocked_timeout:
+                    return Result.PATH_TOLERANCE_VIOLATED, f"blocked for {self._blocked_timeout:.1f} s: {obstacle}"
+                time.sleep(PERIOD)
+                continue
+            blocked = 0.0
 
             # The controllers ran at the factor they had during this period, so the clock advances with the same one.
             t = min(trajectory.duration, t + dt * self._factor)
