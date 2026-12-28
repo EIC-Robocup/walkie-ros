@@ -226,6 +226,8 @@ hardware_interface::CallbackReturn OpenArm_v10HW::on_init(
   tau_states_.resize(total_joints, 0.0);
   kp_commands_ = kp_;
   kd_commands_ = kd_;
+  kp_commands_.resize(total_joints, gripper_kp_);  // gripper, if any, comes last
+  kd_commands_.resize(total_joints, gripper_kd_);
 
   // Initialize KDL dynamics for gravity / coriolis compensation. Prefer the
   // URDF embedded in HardwareInfo (provided by ros2_control), fall back to a
@@ -312,12 +314,10 @@ OpenArm_v10HW::export_command_interfaces() {
         &vel_commands_[i]));
     command_interfaces.emplace_back(hardware_interface::CommandInterface(
         joint_names_[i], hardware_interface::HW_IF_EFFORT, &tau_commands_[i]));
-    if (i < ARM_DOF) {
-      command_interfaces.emplace_back(hardware_interface::CommandInterface(
-          joint_names_[i], "kp", &kp_commands_[i]));
-      command_interfaces.emplace_back(hardware_interface::CommandInterface(
-          joint_names_[i], "kd", &kd_commands_[i]));
-    }
+    command_interfaces.emplace_back(hardware_interface::CommandInterface(
+        joint_names_[i], "kp", &kp_commands_[i]));
+    command_interfaces.emplace_back(hardware_interface::CommandInterface(
+        joint_names_[i], "kd", &kd_commands_[i]));
   }
 
   return command_interfaces;
@@ -428,8 +428,19 @@ hardware_interface::return_type OpenArm_v10HW::write(
   if (hand_ && joint_names_.size() > ARM_DOF) {
     // TODO the true mappings are unimplemented.
     double motor_command = joint_to_motor_radians(pos_commands_[ARM_DOF]);
+    // Runtime gains and torque (walkie_freedrive). Gains and effort are in the
+    // motor frame, like the effort state: positive torque closes.
+    const double kp = std::isfinite(kp_commands_[ARM_DOF])
+                          ? std::clamp(kp_commands_[ARM_DOF], 0.0, 500.0)
+                          : gripper_kp_;
+    const double kd = std::isfinite(kd_commands_[ARM_DOF])
+                          ? std::clamp(kd_commands_[ARM_DOF], 0.0, 5.0)
+                          : gripper_kd_;
+    const double tau = std::isfinite(tau_commands_[ARM_DOF])
+                           ? std::clamp(tau_commands_[ARM_DOF], -5.0, 5.0)
+                           : 0.0;
     openarm_->get_gripper().mit_control_all(
-        {{gripper_kp_, gripper_kd_, motor_command, 0, 0}});
+        {{kp, kd, motor_command, 0, tau}});
   }
   openarm_->recv_all(1000);
   return hardware_interface::return_type::OK;
@@ -445,8 +456,8 @@ hardware_interface::return_type OpenArm_v10HW::perform_command_mode_switch(
     const std::string iface = key.substr(slash + 1);
     for (size_t i = 0; i < joint_names_.size(); ++i) {
       if (joint_names_[i] != joint) continue;
-      if (i < ARM_DOF && iface == "kp") kp_commands_[i] = kp_[i];
-      if (i < ARM_DOF && iface == "kd") kd_commands_[i] = kd_[i];
+      if (iface == "kp") kp_commands_[i] = i < ARM_DOF ? kp_[i] : gripper_kp_;
+      if (iface == "kd") kd_commands_[i] = i < ARM_DOF ? kd_[i] : gripper_kd_;
       if (iface == hardware_interface::HW_IF_EFFORT) tau_commands_[i] = 0.0;
       if (iface == hardware_interface::HW_IF_VELOCITY) vel_commands_[i] = 0.0;
     }

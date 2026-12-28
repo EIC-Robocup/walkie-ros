@@ -14,6 +14,10 @@
 #include <string>
 #include <vector>
 
+#include "kdl/chain.hpp"
+#include "kdl/chainjnttojacsolver.hpp"
+#include "kdl/jacobian.hpp"
+#include "kdl/jntarray.hpp"
 #include "controller_interface/controller_interface.hpp"
 #include "rclcpp/rclcpp.hpp"
 #include "realtime_tools/realtime_publisher.hpp"
@@ -44,6 +48,8 @@ private:
   bool read_params(Params & out, std::string & error);
   bool read_state(std::vector<double> & q, std::vector<double> & dq);
   void hold_and_restore();
+  bool setup_payload(const std::string & link, const std::vector<double> & xyz);
+  void update_payload(double dt);
   rcl_interfaces::msg::SetParametersResult on_params(const std::vector<rclcpp::Parameter> & ps);
 
   std::vector<std::string> joints_;
@@ -52,6 +58,17 @@ private:
   std::vector<double> q_, dq_;
   FreedriveCore core_;
   Command cmd_;
+
+  // Object in the hand: payload_mass_ kg at the tip of payload_chain_ (root link -> payload_link + xyz).
+  KDL::Chain payload_chain_;
+  std::unique_ptr<KDL::ChainJntToJacSolver> payload_solver_;  // null: no payload_link in the URDF
+  KDL::JntArray payload_q_;
+  KDL::Jacobian payload_jac_;
+  std::vector<int> payload_index_;            // chain joint of each arm joint, -1 if not in the chain
+  std::vector<double> payload_tau_;
+  std::atomic<double> payload_mass_{0.0};     // kg, target
+  double payload_now_ = 0.0;                  // kg, follows the target at kPayloadRate
+  double payload_max_ = 2.0;
   double heartbeat_timeout_ = 1.0;
   bool reject_silent_motors_ = true;
   double state_publish_rate_ = 10.0;

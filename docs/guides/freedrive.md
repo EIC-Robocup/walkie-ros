@@ -49,6 +49,87 @@ Hand it back to the trajectory controller with:
 pixi run ros2 run walkie_freedrive freedrive.py --restore
 ```
 
+## The gripper
+
+The gripper joins in by default (`--no-gripper` leaves it to MoveIt). It works like
+a clutch and is stiffer to move than the arm:
+
+- **Empty:** push the fingers where you want them; they stay there.
+- **Already holding an object:** it keeps squeezing with the torque it used when
+  freedrive started. Stiffness and damping scale with that torque.
+- **Closing the fingers onto an object:** let go, and it searches up to 3 mm
+  further, then squeezes with `grip_torque`.
+- **Letting go:** pull the fingers open harder than `break_ratio` times the
+  squeeze, by more than 3 mm.
+
+If the gripper still holds an object at Ctrl+C, or if the script dies, **it keeps
+holding** and MoveIt cannot command it. Pull it open, then run
+`freedrive.py --restore`. `--restore` with an object in the hand loosens the grip
+for a moment.
+
+!!! warning "What still drops the object"
+    Stopping `real_omnibot.launch.py` or losing motor power.
+
+Tune it while it runs (torques at the gripper motor; 1 N·m is about 24 N shared by
+the two fingers, before the gripper's own friction):
+
+```bash
+pixi run ros2 param set /right_gripper_freedrive_controller grip_scale 1.5
+```
+
+| Parameter | Default | Meaning |
+| --- | --- | --- |
+| `move_torque` | 0.5 N·m | Push needed to move the empty fingers |
+| `grip_scale` | 1.0 | Squeeze as a multiple of the torque before freedrive |
+| `grip_torque` | 0.8 N·m | Squeeze for an object you close the fingers onto |
+| `grip_torque_max` | 3.0 N·m | Upper limit of the squeeze |
+| `break_ratio` | 1.8 | Opens above this multiple of the squeeze |
+| `release_travel` | 0.0715 rad | Opening that lets go (3 mm per finger) |
+
+## The weight of a held object
+
+If the gripper holds something when freedrive starts, the script weighs it first,
+from the torque the resting arm uses beyond its own weight, and the arm then
+carries it:
+
+```text
+  right weighing the object, do not touch the arm ...
+  right object: 0.52 kg (+-0.11)
+```
+
+- **Do not touch the arm until the result is printed** (about 1 s). Support it at
+  the `press Enter` question.
+- **Reach the arm out first.** A hanging arm feels no weight, and the script says so.
+- When the gripper lets go, the weight is removed within about half a second.
+- An object picked up during freedrive is not weighed. Restart freedrive to weigh it.
+
+If the arm sags or rises, give the mass yourself or correct it live:
+
+```bash
+pixi run ros2 run walkie_freedrive freedrive.py --arms right --payload 0.6   # kg, 0 = off
+pixi run ros2 param set /right_freedrive_controller payload_mass 0.6
+```
+
+A mass given with `--payload` stays until freedrive ends, even when the gripper lets go.
+
+??? info "How the object is weighed"
+    `walkie_freedrive/payload.py` averages the joint torques for 1 s and subtracts the
+    URDF's gravity torque. One mass at `payload_xyz` in `payload_link` (between the
+    fingers, 40 mm from the hand) is fitted to the seven remainders. A joint counts
+    less the more friction (`friction_coulomb`) and model error (10 % of its gravity
+    torque) it has, so joint 7 counts most. Static friction is the main error: about
+    ±0.1 kg with the forearm horizontal. Nothing is compensated below 0.05 kg, above
+    `payload_max` (2 kg), when the uncertainty is above 0.2 kg, or when the torques do
+    not fit a weight in the hand (something touches the arm).
+
+    The result is multiplied by `payload_scale` (right 1.5, tuned on
+    the robot; left 1.67, not tested: the weighing read low on
+    the robot). To calibrate it, weigh a known object: new scale = old scale × real mass /
+    printed mass. `--payload` and `payload_mass` are not scaled.
+
+    The controller turns `payload_mass` into joint torques at every update, so they
+    follow the pose.
+
 ## When an arm is skipped
 
 With `--arms both`, an arm that cannot run freedrive is skipped and the other
@@ -122,7 +203,7 @@ pixi run ros2 param set /right_freedrive_controller friction_alpha 0.2
     `tau = kp (q_des - q) + kd (dq_des - dq) + tau_ff`. `OpenArm_v10HW` adds its
     KDL gravity torque `g(q)` to every effort command.
 
-    `OpenArm_v10HW` exports two extra command interfaces per arm joint, `kp`
+    `OpenArm_v10HW` exports two extra command interfaces per arm joint and gripper, `kp`
     and `kd`, initialized to `control_gains.yaml`. When a controller releases
     them, the hardware resets them to those gains and resets effort and
     velocity commands to 0. The next controller therefore never inherits the
@@ -142,6 +223,12 @@ pixi run ros2 param set /right_freedrive_controller friction_alpha 0.2
     command at the measured pose. `joint_trajectory_controller` starts from
     that value (`set_last_command_interface_value_as_state_on_activation`).
 
+    The gripper has its own controller, `<side>_gripper_freedrive_controller`
+    (`GripperCore`). It needs no heartbeat, so a fault of the arm or the script
+    does not drop the object. The script does not cancel gripper goals:
+    `GripperActionController` answers a cancel, and also its own activation, by
+    holding the current finger position, which is zero squeeze.
+
     The script only switches controllers, so the joystick can later use the
     same calls (`walkie_freedrive.session.FreedriveSession`, or `~/enable` plus
     `~/heartbeat`).
@@ -158,7 +245,7 @@ pixi run ros2 param set /right_freedrive_controller friction_alpha 0.2
 ??? info "Check the script without the robot"
     `manipulate/freedrive/test/flow/test_flow.py` starts mock ros2_control
     (left arm with `kp`/`kd`, right arm without). It then runs `freedrive.py`
-    through start, Ctrl+C, a trajectory afterwards, a killed script plus
+    through start, Ctrl+C, a held object, a trajectory afterwards, a killed script plus
     `--restore`, and the refused cases:
 
     ```bash

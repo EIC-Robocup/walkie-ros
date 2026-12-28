@@ -203,7 +203,8 @@ Phase FreedriveCore::phase() const
   return s_ > 0.0 ? Phase::kRampOut : Phase::kPosition;
 }
 
-void FreedriveCore::update(double dt, const double * q, const double * dq, Command & out)
+void FreedriveCore::update(
+  double dt, const double * q, const double * dq, Command & out, const double * tau_extra)
 {
   const Params & p = params_;
   out.kp.resize(n_);
@@ -272,7 +273,8 @@ void FreedriveCore::update(double dt, const double * q, const double * dq, Comma
     const double hi = upper_[i] - p.wall_margin;
     const double k_wall = p.wall_k_frac * kp_pos_[i];
     wall_[i] = q[i] > hi ? -k_wall * (q[i] - hi) : (q[i] < lo ? k_wall * (lo - q[i]) : 0.0);
-    out.tau[i] = std::clamp(s_ * (fric_[i] + wall_[i]), -t_max_[i], t_max_[i]);
+    const double extra = tau_extra ? tau_extra[i] : 0.0;
+    out.tau[i] = std::clamp(s_ * (fric_[i] + wall_[i] + extra), -t_max_[i], t_max_[i]);
   }
 }
 

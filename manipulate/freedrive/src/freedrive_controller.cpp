@@ -1,9 +1,13 @@
 #include "walkie_freedrive/freedrive_controller.hpp"
 
+#include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
 
+#include "kdl/frames.hpp"
+#include "kdl/tree.hpp"
+#include "kdl_parser/kdl_parser.hpp"
 #include "pluginlib/class_list_macros.hpp"
 #include "urdf/model.h"
 
@@ -18,6 +22,8 @@ namespace
 {
 const char * const kCmdNames[] = {"position", "velocity", "effort", "kp", "kd"};
 const char * const kStateNames[] = {"position", "velocity"};
+constexpr double kGravity = 9.81;
+constexpr double kPayloadRate = 2.0;  // kg/s
 
 int trailing_number(const std::string & name)
 {
@@ -36,6 +42,10 @@ CallbackReturn FreedriveController::on_init()
   auto_declare<double>("heartbeat_timeout", 1.0);
   auto_declare<bool>("reject_silent_motors", true);
   auto_declare<double>("state_publish_rate", 10.0);
+  auto_declare<double>("payload_mass", 0.0);
+  auto_declare<double>("payload_max", 2.0);
+  auto_declare<std::string>("payload_link", "");
+  auto_declare<std::vector<double>>("payload_xyz", {0.0, 0.0, 0.0});
   auto_declare<bool>("hold_enabled", d.hold_enabled);
   for (const auto & name : Params::scalar_names()) {
     if (name != "hold_enabled") {
@@ -101,6 +111,7 @@ rcl_interfaces::msg::SetParametersResult FreedriveController::on_params(
   r.successful = true;
   std::lock_guard<std::mutex> lock(params_mutex_);
   Params p = pending_params_;
+  double payload = payload_mass_;
   for (const auto & prm : ps) {
     const auto & name = prm.get_name();
     bool ok = true;
@@ -117,6 +128,10 @@ rcl_interfaces::msg::SetParametersResult FreedriveController::on_params(
         ok = p.set(name, prm.as_double());
       } else if (name == "heartbeat_timeout") {
         heartbeat_timeout_ = prm.as_double();
+      } else if (name == "payload_mass") {
+        payload = prm.as_double();
+        ok = std::isfinite(payload) && payload >= 0.0 && payload <= payload_max_ &&
+          (payload == 0.0 || payload_solver_);
       }
     } else if (prm.get_type() == rclcpp::ParameterType::PARAMETER_DOUBLE_ARRAY) {
       const auto v = prm.as_double_array();
@@ -130,6 +145,7 @@ rcl_interfaces::msg::SetParametersResult FreedriveController::on_params(
   }
   pending_params_ = p;
   params_dirty_ = true;
+  payload_mass_ = payload;
   return r;
 }
 
@@ -183,6 +199,17 @@ CallbackReturn FreedriveController::on_configure(const rclcpp_lifecycle::State &
   q_.assign(joints_.size(), 0.0);
   dq_.assign(joints_.size(), 0.0);
 
+  payload_max_ = node->get_parameter("payload_max").as_double();
+  const auto payload_link = node->get_parameter("payload_link").as_string();
+  if (!setup_payload(payload_link, node->get_parameter("payload_xyz").as_double_array()) &&
+    !payload_link.empty())
+  {
+    RCLCPP_WARN(node->get_logger(), "payload_link '%s' or payload_xyz not usable: the weight of a "
+      "held object is not compensated", payload_link.c_str());
+  }
+  const double mass = node->get_parameter("payload_mass").as_double();
+  payload_mass_ = payload_solver_ && mass > 0.0 && mass <= payload_max_ ? mass : 0.0;
+
   enable_srv_ = node->create_service<std_srvs::srv::SetBool>(
     "~/enable",
     [this](const std::shared_ptr<std_srvs::srv::SetBool::Request> req,
@@ -213,6 +240,62 @@ CallbackReturn FreedriveController::on_configure(const rclcpp_lifecycle::State &
   params_cb_ = node->add_on_set_parameters_callback(
     [this](const std::vector<rclcpp::Parameter> & ps) {return on_params(ps);});
   return CallbackReturn::SUCCESS;
+}
+
+bool FreedriveController::setup_payload(
+  const std::string & link, const std::vector<double> & xyz)
+{
+  payload_solver_.reset();
+  payload_tau_.assign(joints_.size(), 0.0);
+  payload_index_.assign(joints_.size(), -1);
+  KDL::Tree tree;
+  if (link.empty() || xyz.size() != 3 ||
+    !kdl_parser::treeFromString(get_robot_description(), tree) ||
+    !tree.getChain(tree.getRootSegment()->first, link, payload_chain_))
+  {
+    return false;
+  }
+  payload_chain_.addSegment(KDL::Segment("payload", KDL::Joint(KDL::Joint::None),
+    KDL::Frame(KDL::Vector(xyz[0], xyz[1], xyz[2]))));
+  int index = 0;
+  for (const auto & segment : payload_chain_.segments) {
+    if (segment.getJoint().getType() == KDL::Joint::None) {
+      continue;
+    }
+    for (std::size_t i = 0; i < joints_.size(); ++i) {
+      if (joints_[i] == segment.getJoint().getName()) {
+        payload_index_[i] = index;
+      }
+    }
+    ++index;
+  }
+  payload_q_ = KDL::JntArray(payload_chain_.getNrOfJoints());   // others (lift) stay 0
+  payload_jac_ = KDL::Jacobian(payload_chain_.getNrOfJoints());
+  payload_solver_ = std::make_unique<KDL::ChainJntToJacSolver>(payload_chain_);
+  return true;
+}
+
+void FreedriveController::update_payload(double dt)
+{
+  const double step = kPayloadRate * std::max(dt, 0.0);
+  payload_now_ += std::clamp(payload_mass_ - payload_now_, -step, step);
+  std::fill(payload_tau_.begin(), payload_tau_.end(), 0.0);
+  if (!payload_solver_ || payload_now_ <= 0.0) {
+    return;
+  }
+  for (std::size_t i = 0; i < joints_.size(); ++i) {
+    if (payload_index_[i] >= 0) {
+      payload_q_(payload_index_[i]) = q_[i];
+    }
+  }
+  if (payload_solver_->JntToJac(payload_q_, payload_jac_) < 0) {
+    return;
+  }
+  for (std::size_t i = 0; i < joints_.size(); ++i) {
+    if (payload_index_[i] >= 0) {   // torque that carries the mass: m g dz/dq
+      payload_tau_[i] = payload_now_ * kGravity * payload_jac_(2, payload_index_[i]);
+    }
+  }
 }
 
 bool FreedriveController::read_state(std::vector<double> & q, std::vector<double> & dq)
@@ -265,6 +348,7 @@ CallbackReturn FreedriveController::on_activate(const rclcpp_lifecycle::State &)
   core_.configure(joint_numbers_, kp_pos_, kd_pos_, lower_, upper_);
   core_.start(q_.data());
   enable_request_ = -1;
+  payload_now_ = payload_mass_;   // fades in with the freedrive ramp
   silent_ = false;
   for (std::size_t i = 0; i < n; ++i) {
     auto & c = command_interfaces_;
@@ -343,7 +427,8 @@ controller_interface::return_type FreedriveController::update(
     core_.set_enabled(false);
   }
 
-  core_.update(period.seconds(), q_.data(), dq_.data(), cmd_);
+  update_payload(period.seconds());
+  core_.update(period.seconds(), q_.data(), dq_.data(), cmd_, payload_tau_.data());
   for (std::size_t i = 0; i < joints_.size(); ++i) {
     auto & c = command_interfaces_;
     (void)c[i * kNumCmd + kPos].set_value(cmd_.q[i]);
@@ -359,8 +444,8 @@ controller_interface::return_type FreedriveController::update(
     last_publish_ns_ = time.nanoseconds();
     std_msgs::msg::String msg;
     char buf[96];
-    std::snprintf(buf, sizeof(buf), "%s blend=%.2f holding=%d", phase_name(core_.phase()),
-      core_.blend(), core_.holding() ? 1 : 0);
+    std::snprintf(buf, sizeof(buf), "%s blend=%.2f holding=%d payload=%.2f",
+      phase_name(core_.phase()), core_.blend(), core_.holding() ? 1 : 0, payload_now_);
     msg.data = buf;
     (void)rt_state_pub_->try_publish(msg);
   }

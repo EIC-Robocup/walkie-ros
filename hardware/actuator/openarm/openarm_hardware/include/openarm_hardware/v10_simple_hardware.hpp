@@ -152,7 +152,7 @@ class OpenArm_v10HW : public hardware_interface::SystemInterface {
   std::vector<double> pos_commands_;
   std::vector<double> vel_commands_;
   std::vector<double> tau_commands_;
-  // Runtime MIT gains of the arm joints ("kp"/"kd" command interfaces);
+  // Runtime MIT gains of the arm joints and gripper ("kp"/"kd" command interfaces);
   // initialized to kp_/kd_ and reset to them when released.
   std::vector<double> kp_commands_;
   std::vector<double> kd_commands_;

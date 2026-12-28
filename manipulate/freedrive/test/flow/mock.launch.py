@@ -11,7 +11,8 @@ def nodes(ctx):
         Node(package="controller_manager", executable="ros2_control_node", output="screen",
              parameters=[os.path.join(HERE, "controllers.yaml")]),
         Node(package="controller_manager", executable="spawner",
-             arguments=["joint_broad", "left_joint_trajectory_controller", "right_joint_trajectory_controller"]),
+             arguments=["joint_broad", "left_joint_trajectory_controller", "right_joint_trajectory_controller",
+                        "left_gripper_controller"]),
     ]
 def generate_launch_description():
     return LaunchDescription([DeclareLaunchArgument("left", default_value="ok"), OpaqueFunction(function=nodes)])

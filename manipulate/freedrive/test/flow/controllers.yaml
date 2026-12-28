@@ -3,7 +3,10 @@ controller_manager:
     update_rate: 50
     joint_broad: {type: joint_state_broadcaster/JointStateBroadcaster}
     left_joint_trajectory_controller: {type: joint_trajectory_controller/JointTrajectoryController}
+    left_gripper_controller: {type: position_controllers/GripperActionController}
     right_joint_trajectory_controller: {type: joint_trajectory_controller/JointTrajectoryController}
+left_gripper_controller:
+  ros__parameters: {joint: openarm_left_finger_joint1, allow_stalling: true}
 left_joint_trajectory_controller:
   ros__parameters:
     joints: [openarm_left_joint1, openarm_left_joint2, openarm_left_joint3, openarm_left_joint4, openarm_left_joint5, openarm_left_joint6, openarm_left_joint7]

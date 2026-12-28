@@ -42,17 +42,30 @@ Ctrl+C ends freedrive: the arm holds its pose on
 > - If the arm sags with the hold off, compare `/joint_states` effort at a few
 >   still poses with the model's g(q) before blaming friction.
 
+> [!WARNING]
+> **The gripper is not tuned on the robot.** Its friction is unknown and adds to
+> `move_torque` and to the force that opens a grip. Not in the MuJoCo simulation.
+
+> [!WARNING]
+> **Weighing a held object read low on the robot.** `payload_scale` (right 1.5, left 1.67 untested)
+> corrects that; the cause is not identified. Check it with a light and a heavy known
+> mass: an error that stays the same in kg is friction, not scale.
+
 ## Files
 
 | Path | Contents |
 | --- | --- |
 | `src/freedrive_core.cpp` | Control law, no ROS (also used by `simulation/freedrive_mujoco`) |
 | `src/freedrive_core_c.cpp` | C API of the core for ctypes |
+| `src/gripper_core.cpp` | Control law of the gripper, no ROS |
+| `src/gripper_freedrive_controller.cpp` | ros2_control controller `walkie_freedrive/GripperFreedriveController` (`~/state`) |
 | `src/freedrive_controller.cpp` | ros2_control controller `walkie_freedrive/FreedriveController` (`~/enable`, `~/heartbeat`, `~/state`) |
 | `walkie_freedrive/session.py` | `FreedriveSession`: checks arms, stops motion, switches controllers (for the script and the joystick later) |
+| `walkie_freedrive/payload.py` | Weighs a held object from the joint torques, no ROS |
 | `scripts/freedrive.py` | Command-line script |
-| `config/freedrive.yaml` | `left_freedrive_controller`, `right_freedrive_controller` |
-| `test/test_freedrive_core.cpp` | gtest of the core |
+| `config/freedrive.yaml` | `<side>_freedrive_controller`, `<side>_gripper_freedrive_controller` |
+| `test/test_freedrive_core.cpp`, `test/test_gripper_core.cpp` | gtests of the control laws (the gripper against a small simulated plant) |
+| `test/test_payload.py` | pytest of the weighing |
 | `test/flow/` | Script flow on mock ros2_control (see below) |
 
 Needs `openarm_hardware` with the `kp`/`kd` command interfaces (same branch).

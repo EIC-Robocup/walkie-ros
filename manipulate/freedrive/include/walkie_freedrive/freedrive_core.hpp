@@ -84,7 +84,10 @@ public:
   void set_enabled(bool enabled) { enabled_request_ = enabled; }
   bool enabled() const { return enabled_; }
 
-  void update(double dt, const double * q, const double * dq, Command & out);
+  // tau_extra (optional, per joint): torque added while in freedrive, e.g. the weight of a held object.
+  void update(
+    double dt, const double * q, const double * dq, Command & out,
+    const double * tau_extra = nullptr);
 
   Phase phase() const;
   double blend() const { return s_; }

@@ -13,9 +13,12 @@ from sensor_msgs.msg import JointState
 from std_msgs.msg import String
 from trajectory_msgs.msg import JointTrajectoryPoint
 from builtin_interfaces.msg import Duration
+from walkie_freedrive.payload import ArmGravity
+from walkie_freedrive.session import FreedriveSession
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RESULTS = []
+STARTED = []
 LJ = [f"openarm_left_joint{i}" for i in range(1, 8)]
 
 
@@ -27,11 +30,17 @@ def check(name, ok, info=""):
 class T:
     def __init__(self):
         self.node = rclpy.create_node("flowtest")
-        self.js, self.state = {}, ""
-        self.node.create_subscription(JointState, "/joint_states", lambda m: self.js.update(zip(m.name, m.position)), 10)
+        self.js, self.effort, self.state = {}, {}, ""
+        self.node.create_subscription(JointState, "/joint_states", self.on_js, 10)
         self.node.create_subscription(String, "/left_freedrive_controller/state", lambda m: setattr(self, "state", m.data), 10)
+        self.gstate = ""
+        self.node.create_subscription(String, "/left_gripper_freedrive_controller/state", lambda m: setattr(self, "gstate", m.data), 10)
         self.lc = self.node.create_client(ListControllers, "/controller_manager/list_controllers")
         self.fjt = ActionClient(self.node, FollowJointTrajectory, "/left_joint_trajectory_controller/follow_joint_trajectory")
+
+    def on_js(self, m):
+        self.js.update(zip(m.name, m.position))
+        self.effort.update(zip(m.name, m.effort))
 
     def spin(self, secs):
         end = time.time() + secs
@@ -64,6 +73,7 @@ class T:
 def launch(left):
     p = subprocess.Popen(["ros2", "launch", os.path.join(HERE, "mock.launch.py"), f"left:={left}"],
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    STARTED.append(p)
     return p
 
 
@@ -79,6 +89,7 @@ def freedrive(*args):
     import threading
     p = subprocess.Popen(["ros2", "run", "walkie_freedrive", "freedrive.py", *args], stdout=subprocess.PIPE,
                          stderr=subprocess.STDOUT, text=True, bufsize=1, start_new_session=True)
+    STARTED.append(p)
     p.lines = []
     threading.Thread(target=lambda: [p.lines.append(l) for l in p.stdout], daemon=True).start()
     return p
@@ -120,6 +131,8 @@ def main():
     out = read_until(p, "freedrive ON", 30)
     check("freedrive starts on left", "freedrive ON" in out, out.strip().replace("\n", " | ")[-300:])
     check("right skipped: no kp/kd", "right: SKIP - hardware has no kp/kd" in out)
+    t.spin(0.5)
+    check("gripper keeps the 1.0 N.m it had", t.gstate.startswith("GRIP 1.00"), t.gstate)
     res = t.wait(h.get_result_async(), 5) if h else None
     check("running trajectory goal cancelled", res is not None and res.status in (5, 6),  # CANCELED/ABORTED
           f"status {res.status if res else None}")
@@ -135,12 +148,14 @@ def main():
 
     # 2 Ctrl+C: hand back to JTC, hold
     os.killpg(p.pid, signal.SIGINT)   # like Ctrl+C in a terminal: the whole process group
-    out = read_until(p, "holding", 10)
-    rc = p.wait(10)
-    check("Ctrl+C exits 0 and reports holding", rc == 0 and "holding" in out, out.strip().replace("\n", " | ")[-200:])
+    rc = p.wait(20)
+    out = read_until(p, "holding: left", 2)
+    check("Ctrl+C exits 0 and reports holding", rc == 0 and "holding: left" in out, out.strip().replace("\n", " | ")[-200:])
     c = t.ctrls()
     check("left JTC active again, freedrive inactive",
           c.get("left_joint_trajectory_controller") == "active" and c.get("left_freedrive_controller") == "inactive", str(c))
+    check("gripper keeps holding after Ctrl+C", c.get("left_gripper_freedrive_controller") == "active"
+          and "keeps holding" in out, out.strip()[-160:])
     t.spin(1.5)
     drift = max(abs(a - b) for a, b in zip(q_free, t.q()))
     check("JTC holds where freedrive ended", drift < 1e-3, f"drift {drift:.2e}")
@@ -165,7 +180,11 @@ def main():
     r = subprocess.run(["ros2", "run", "walkie_freedrive", "freedrive.py", "--restore"], capture_output=True, text=True, timeout=60)
     c = t.ctrls()
     check("--restore hands the arm back", r.returncode == 0 and c.get("left_joint_trajectory_controller") == "active"
-          and c.get("left_freedrive_controller") == "inactive", (r.stdout + r.stderr).strip()[-200:])
+          and c.get("left_freedrive_controller") == "inactive" and c.get("left_gripper_controller") == "active"
+          and c.get("left_gripper_freedrive_controller") == "inactive", (r.stdout + r.stderr).strip()[-200:])
+    t.spin(1.0)
+    finger = t.js.get("openarm_left_finger_joint1", 9.0)
+    check("--restore squeezes again (1.0 N.m = 8.4 mm at kp 5)", abs(finger - 0.0116) < 5e-4, f"command {finger:.4f} m")
 
     # 5 explicit unusable arm: error, nothing changed
     r = subprocess.run(["ros2", "run", "walkie_freedrive", "freedrive.py", "--arms", "right", "-y"],
@@ -188,6 +207,37 @@ def main():
           r.returncode == 1 and "no motor feedback" in r.stdout and c.get("left_joint_trajectory_controller") == "active",
           r.stdout.strip().replace("\n", " | ")[-250:])
     stop_launch(lp)
+    time.sleep(2)
+
+    # 7 torques of a 0.6 kg object in the gripper: weighed, carried, dropped when the gripper lets go
+    lp = launch("payload")
+    mass = 0.6 * FreedriveSession._config("left_freedrive_controller")["payload_scale"]
+    wait_ctrls(t, {"left_joint_trajectory_controller": "active", "left_gripper_controller": "active"})
+    t.js.clear()
+    t.spin(1.0)
+    before = [t.effort.get(j) for j in LJ]
+    p = freedrive("--arms", "left", "-y")
+    out = read_until(p, "freedrive ON", 30)
+    check("object weighed: 0.6 kg * payload_scale", f"left  object: {mass:.2f} kg" in out, out.strip().replace("\n", " | ")[-300:])
+    t.spin(2.0)
+    urdf = subprocess.check_output([sys.executable, os.path.join(HERE, "make_urdf.py"), "payload"], text=True)
+    model = ArmGravity(urdf, LJ)
+    want = mass * model.per_kg(t.js, "openarm_left_hand", [0.0, 0.0, 0.04])
+    err = max(abs(a - t.effort[j]) for a, j in zip(want, LJ))   # the mock mirrors the effort command
+    check("controller carries it (same torque as the Python model)", err < 0.02 and max(abs(want)) > 0.5,
+          f"error {err:.4f} N.m, torques {[round(float(x), 2) for x in want]}, before {[round(x, 2) for x in before]}")
+    check("still carried while gripped", f"payload={mass:.2f}" in t.state and t.gstate.startswith("GRIP"), t.state + " / " + t.gstate)
+    # the mock fingers cannot be pulled open: say so on the state topic, faster than the controller
+    pub = t.node.create_publisher(String, "/left_gripper_freedrive_controller/state", 10)
+    end = time.time() + 6
+    while time.time() < end and "payload=0.00" not in t.state:
+        pub.publish(String(data="MOVE"))
+        t.spin(0.01)
+    t.spin(0.5)
+    check("gripper lets go: weight removed", "payload=0.00" in t.state and max(abs(t.effort[j]) for j in LJ) < 0.01, t.state)
+    os.killpg(p.pid, signal.SIGINT)
+    p.wait(20)
+    stop_launch(lp)
     print(f"\n{sum(RESULTS)}/{len(RESULTS)} passed")
     rclpy.shutdown()
     sys.exit(0 if all(RESULTS) else 1)
@@ -196,7 +246,9 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    finally:
-        subprocess.run(["pkill", "-f", os.path.join(HERE, "mock.launch.py")])
-        subprocess.run(["pkill", "-f", os.path.join(HERE, "controllers.yaml")])
-        subprocess.run(["pkill", "-f", "walkie_freedrive/freedrive.py"])
+    finally:      # only what this test started: a real freedrive.py may be running
+        for proc in STARTED:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
