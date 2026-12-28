@@ -75,7 +75,7 @@ class SimulatedBase(Node):
         """Stands a table leg (or a person's) that far in front and to the left of the base."""
         c, s = math.cos(self.pose[2]), math.sin(self.pose[2])
         x, y = self.pose[0] + c * ahead - s * left, self.pose[1] + s * ahead + c * left
-        self.obstacle = [(x + 0.03 * math.cos(a), y + 0.03 * math.sin(a)) for a in range(20)]
+        self.obstacle = [(x + 0.03 * math.cos(0.05 * i), y + 0.03 * math.sin(0.05 * i)) for i in range(126)]
 
     def put_wall(self, ahead):
         """Stands a wall that far in front of the center of the base, across its way."""
@@ -282,6 +282,8 @@ def test_an_obstacle_in_the_path_stops_the_base_before_it(base):
     assert base.command == (0.0, 0.0, 0.0)
     # The front of the base is 0.28 m ahead of its center there, and the leg's near side 1.17 m.
     assert 0.3 < math.dist(start[:2], base.pose[:2]) < 0.87
+    # One hold until the end: the base and the arms do not start again while the leg is still there.
+    assert base.left_arm_factors().count(0.0) == 1
 
 
 def test_someone_who_steps_aside_only_pauses_the_motion(base):
@@ -326,6 +328,7 @@ def test_a_turn_into_an_obstacle_stops(base):
     (("leg", 0.42, 0.0), (0.3, 0.0, 0.0), 15.0, 0.09),       # 2 cm/s, as with speed:=0.1
     (("leg", 0.0, 0.30), (0.0, 0.0, -0.8), 10.0, 0.7),       # a rear corner turns into it
     (("wall", 0.31), (0.019, 0.0, 0.0), 1.0, 0.01),          # a last bit of path that ends in it
+    (("leg", -0.321, 0.15), (-0.016, 0.2, 0.0), 6.0, 0.1),   # 6 mm behind a rear corner, 3 mm closer every second
 ])
 def test_a_slow_or_short_motion_into_an_obstacle_stops(base, obstacle, motion, duration, room):
     start = list(base.pose)
@@ -336,6 +339,17 @@ def test_a_slow_or_short_motion_into_an_obstacle_stops(base, obstacle, motion, d
     assert outcome.status == GoalStatus.STATUS_ABORTED
     assert "the lidar sees an obstacle" in outcome.result.error_string
     assert math.dist(start[:2], base.pose[:2]) + abs(start[2] - base.pose[2]) < room       # m or rad
+
+
+def test_a_short_way_forward_before_a_long_one_back_is_checked(base):
+    start = list(base.pose)
+    base.put_wall(0.303)
+    time.sleep(0.2)
+    handle = send_points(base, [(t, in_map(start, ahead, 0.0)) for t, ahead in [(0.0, 0.0), (0.2, 0.025), (1.5, -0.2)]])
+    outcome = wait(handle.get_result_async())
+    assert outcome.status == GoalStatus.STATUS_ABORTED
+    assert "the lidar sees an obstacle" in outcome.result.error_string
+    assert math.dist(start[:2], base.pose[:2]) < 0.003
 
 
 @pytest.mark.parametrize("leg, path", [

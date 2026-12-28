@@ -62,7 +62,8 @@ FACTOR_STEP = 0.02     # smaller changes of the speed factor are not published
 LOOK_STEP = PERIOD     # s, step of the simulated motion that is checked against the scan (longer: brakes too late)
 LOOK_DISTANCE = 0.05   # m to look ahead at least, however slow the base is (turns: at its corners)
 LOOK_LIMIT = 4.0       # s to look ahead at most for that
-LOOK_SPACING = 0.02    # m between the poses that are checked
+LOOK_SPACING = 0.01    # m between the poses that are checked
+LOOK_HELD = 2.0        # times as far while holding: a base at rest gets less far in the same time and would go on
 CLOSER = 0.02          # m a point must come closer to be in the way: a point beside the base is not
 CLOSER_INSIDE = 0.005  # m, the same for a point that ends up inside the footprint
 MIN_POINTS = 4         # fewer points in the way are noise, as in Nav2's collision monitor
@@ -103,6 +104,7 @@ class BaseTrajectory:
     """The base part of a trajectory, interpolated linearly. Joints missing from it stay at `start`."""
 
     def __init__(self, traj, start):
+        self.start = start
         index = {name: i for i, name in enumerate(traj.joint_names)}
         self.times = [p.time_from_start.sec + p.time_from_start.nanosec * 1e-9 for p in traj.points]
         self.points = [[p.positions[index[j]] if j in index else start[k] for k, j in enumerate(JOINTS)]
@@ -229,46 +231,59 @@ class BaseTrajectoryController(Node):
         self._scan = (self.get_clock().now(),
                       origin + ranges[:, None] * np.stack([np.cos(angles), np.sin(angles)], axis=1))
 
-    def _way_ahead(self, trajectory, t, pose):
+    def _way_ahead(self, trajectory, t, pose, held):
         """The poses the base takes next if nothing stops it: the control law of _run, simulated from `pose` at
         trajectory time t with the present command and factor."""
         def moved(a, b):
             return math.dist(a[:2], b[:2]) + FOOTPRINT_RADIUS * abs(a[2] - b[2])
+        far = LOOK_HELD if held else 1.0
         start, way = pose, [pose]
-        command, factor = self._cmd, self._factor
-        for step in range(1, round(LOOK_LIMIT / LOOK_STEP) + 1):
+        farthest, turn = 0.0, pose             # m from way[-1], and the pose there
+        command, factor, arrived = self._cmd, self._factor, False
+        for step in range(1, round(far * LOOK_LIMIT / LOOK_STEP) + 1):
             t = min(trajectory.duration, t + LOOK_STEP * factor)
             factor = self._allowed_factor(trajectory, t, pose)
-            arrived = self._arrived(trajectory, t, pose)
+            arrived = arrived or self._arrived(trajectory, t, pose)
             wanted = (0.0, 0.0, 0.0) if arrived else self._wanted_command(trajectory, t, pose, factor)
             command = self._slewed(command, wanted, LOOK_STEP)
             c, s = math.cos(pose[2]), math.sin(pose[2])
             pose = [pose[0] + (c * command[0] - s * command[1]) * LOOK_STEP,
                     pose[1] + (s * command[0] + c * command[1]) * LOOK_STEP,
                     pose[2] + command[2] * LOOK_STEP]
-            if moved(pose, way[-1]) >= LOOK_SPACING:
+            gone = moved(pose, way[-1])
+            if gone < farthest - 0.001:        # it turned back: check the pose where it did
+                way.append(turn)
+                gone, farthest = moved(pose, turn), 0.0
+            if gone >= LOOK_SPACING:
                 way.append(pose)
+                farthest = 0.0
+            elif gone > farthest:
+                farthest, turn = gone, pose
             if arrived and not any(command):
                 break
-            if step * LOOK_STEP >= self._look_ahead and moved(pose, start) >= LOOK_DISTANCE:
+            if step * LOOK_STEP >= far * self._look_ahead and moved(pose, start) >= far * LOOK_DISTANCE:
                 break
-        return way + [pose]
+        return way[1:] + [pose]
 
-    def _obstacle(self, trajectory, t, pose):
+    def _obstacle(self, trajectory, t, pose, held=False):
         """What keeps the base from driving on from `pose` at trajectory time t, or None."""
         if not self._check_scan or not trajectory.drives:
             return None
-        if self._scan is None or (self.get_clock().now() - self._scan[0]).nanoseconds * 1e-9 > self._scan_timeout:
+        scan = self._scan
+        if scan is None or (self.get_clock().now() - scan[0]).nanoseconds * 1e-9 > self._scan_timeout:
             return f"no lidar scan for {self._scan_timeout:.1f} s"
-        points = self._scan[1]
-        way = self._way_ahead(trajectory, t, pose)
+        points = scan[1]
+        way = self._way_ahead(trajectory, t, pose, held)
         # Only the points in reach: checking a whole scan takes most of a control period.
         reach = FOOTPRINT_RADIUS + self._scan_margin + max(math.dist(p[:2], pose[:2]) for p in way)
         points = points[np.sum((points - pose[:2]) ** 2, axis=1) < reach ** 2]
         now = _clearance(points, pose)
+        # Measured from the start of the motion too: a slow or slanting approach gains little in one look ahead.
+        room = np.maximum(now, _clearance(points, trajectory.start))
         for ahead_pose in way:
             ahead = _clearance(points, ahead_pose)
-            in_the_way = (ahead < self._scan_margin) & (ahead < now - np.where(ahead < 0.0, CLOSER_INSIDE, CLOSER))
+            in_the_way = np.where(ahead < 0.0, (ahead < now) & (ahead < room - CLOSER_INSIDE),
+                                  (ahead < self._scan_margin) & (ahead < now - CLOSER_INSIDE) & (ahead < room - CLOSER))
             if np.count_nonzero(in_the_way) >= MIN_POINTS:
                 return f"the lidar sees an obstacle in the path, {max(0.0, now[in_the_way].min()):.2f} m from the base"
         return None
@@ -381,7 +396,7 @@ class BaseTrajectoryController(Node):
             if trajectory is None:
                 trajectory = BaseTrajectory(goal_handle.request.trajectory, pose)
 
-            seen = self._obstacle(trajectory, t, pose)
+            seen = self._obstacle(trajectory, t, pose, held=obstacle is not None)
             if seen:
                 if obstacle is None:
                     self.get_logger().warning(f"holding: {seen}")
