@@ -20,6 +20,8 @@ def euler_ZYX_to_rotmat(roll: float, pitch: float, yaw: float) -> np.ndarray:
 
 def rotmat_to_euler_ZYX(R: np.ndarray) -> np.ndarray:
     """Returns [roll, pitch, yaw] in radians."""
+    if np.hypot(R[0, 0], R[1, 0]) < 1e-6:       # pitch +-90 deg, as in every side grasp: only yaw -+ roll is defined
+        return np.array([0.0, np.copysign(np.pi / 2, -R[2, 0]), np.arctan2(-R[0, 1], R[1, 1])])
     return np.array([
         np.arctan2(R[2, 1], R[2, 2]),
         np.arctan2(-R[2, 0], np.hypot(R[0, 0], R[1, 0])),

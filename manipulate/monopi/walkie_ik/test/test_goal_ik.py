@@ -16,7 +16,7 @@ from geometry_msgs.msg import Point, Quaternion  # noqa: E402
 from walkie_ik import WalkieModel  # noqa: E402
 from walkie_ik.goal_ik import GoalIK  # noqa: E402
 from walkie_ik.ik_server import _matrix  # noqa: E402
-from walkie_ik.rotations import euler_ZYX_to_rotmat  # noqa: E402
+from walkie_ik.rotations import euler_ZYX_to_rotmat, rotmat_to_euler_ZYX, rotmat_to_quat  # noqa: E402
 
 
 def _scene():
@@ -59,6 +59,33 @@ def test_a_requested_orientation_is_normalized():
 def test_an_orientation_that_is_no_rotation_is_refused(w):
     with pytest.raises(RuntimeError, match="is not a rotation"):
         _matrix(Quaternion(x=0.0, y=0.0, z=0.0, w=w), Point())
+
+
+def _requested(roll, pitch, yaw):
+    """The rotation as the server gets it: from a message's quaternion, so with rounding errors."""
+    w, x, y, z = rotmat_to_quat(euler_ZYX_to_rotmat(roll, pitch, yaw))
+    return _matrix(Quaternion(x=x, y=y, z=z, w=w), Point())[:3, :3]
+
+
+@pytest.mark.parametrize("off_level", [0.0, 1e-9, 1e-7, 1e-5, 1e-3, 0.3])
+@pytest.mark.parametrize("pitch", [np.pi / 2, -np.pi / 2])
+def test_roll_pitch_yaw_keep_the_direction_of_a_level_hand(pitch, off_level):
+    for yaw in np.linspace(-np.pi, np.pi, 73):
+        for roll in (0.0, 0.7, np.pi):
+            R = _requested(roll, pitch + off_level, yaw)
+            np.testing.assert_allclose(euler_ZYX_to_rotmat(*rotmat_to_euler_ZYX(R)), R, atol=2e-6)
+
+
+@pytest.mark.parametrize("heading", [-2.9, -1.3, 0.8, 2.1])
+def test_a_side_grasp_reaches_the_requested_direction_from_any_heading(goal, heading):
+    """The commander gets the pose in the map; the server turns it into the frame of the base, which stands at heading."""
+    home = dict(goal.walkie.home_state)
+    R = euler_ZYX_to_rotmat(0.0, 0.0, -heading) @ _requested(0.0, -np.pi / 2, heading - 0.1 + np.pi)
+    p = np.array([0.5, -0.2, 0.9])
+    r = goal.solve("right_arm_lift", home, [("openarm_right_hand", R, p)])
+    assert r.success, r.message
+    pe, re = _reached(goal, r.state, "right", R, p, "openarm_right_hand")
+    assert pe < 0.006 and re < 0.035
 
 
 def test_hand_to_tcp_offset(goal):
