@@ -18,7 +18,8 @@ scan_margin of it, or while there is no scan, base and arms hold; after blocked_
 monitor is no option here: its fixed zones stop the base beside the furniture that a reach ends at. This check follows
 the motion, so driving along or away from an obstacle is free. The lidar sees one plane (0.3 m above the floor): neither
 feet nor tabletops, but also the robot's own hand, held object or cable when it hangs that low outside the scan's
-range_min.
+range_min. It also has blind spots around the base (_hidden). What was seen before it got into one is remembered until the
+base has moved away from it; what already stood there when the node started is not known.
 
 Staying together: the arms do not wait for the base by themselves. The trajectory clock here slows down while the
 base is behind its reference (position error from slow_error to stop_error, heading error from slow_error_theta to
@@ -67,6 +68,7 @@ LOOK_HELD = 2.0        # times as far while holding: a base at rest gets less fa
 CLOSER = 0.02          # m a point must come closer to be in the way: a point beside the base is not
 CLOSER_INSIDE = 0.005  # m, the same for a point that ends up inside the footprint
 MIN_POINTS = 4         # fewer points in the way are noise, as in Nav2's collision monitor
+GONE_INSIDE = 0.02     # m inside the footprint where a point the lidar no longer sees cannot be: the base is there
 CLEAR_TIME = 0.3       # s without an obstacle before a held motion goes on: a few scans
 # Outline of the base (convex, counterclockwise): FootprintApproach of Nav2's collision monitor.
 FOOTPRINT = np.array([
@@ -76,6 +78,13 @@ FOOTPRINT_RADIUS = 0.35   # m from the base's center to its farthest corner (0.3
 _EDGES = np.roll(FOOTPRINT, -1, axis=0) - FOOTPRINT
 _OUTWARD = np.stack([_EDGES[:, 1], -_EDGES[:, 0]], axis=1) / np.linalg.norm(_EDGES, axis=1)[:, None]
 _OFFSETS = np.sum(FOOTPRINT * _OUTWARD, axis=1)
+# The two lidars that dual_laser_merger combines into the scan, one looking forward and one backward.
+LIDAR_X = 0.235           # m in front of and behind the base's center (front_lidar_link, back_lidar_link)
+LIDAR_VIEW = 2.093        # rad to both sides (dual_lidar_config.yml, mujoco_plugins.yaml)
+LIDAR_NEAR = 0.18         # m, closest it sees (mujoco_plugins.yaml; the real ones may see closer)
+HIDDEN_MARGIN = 0.03      # m the blind spots are taken larger: the pose is not exactly the one of the scan
+LOOKED_PAST = 10          # degrees to both sides of a point, 2 cm at 0.1 m from the lidar (_looked_past)
+REMEMBERED_SPACING = 0.005    # m between remembered points: each scan brings those at the edge again
 
 
 def _wrap(a):
@@ -95,9 +104,41 @@ def _clearance(points, pose):
     """How far each point (N x 2) is outside the footprint of a base at `pose`, in m; negative inside it.
 
     The distance to the nearest line through an edge, so up to a few centimetres too small beside a corner."""
+    return np.max(_in_base(points, pose) @ _OUTWARD.T - _OFFSETS, axis=1)
+
+
+def _in_base(points, pose):
     c, s = math.cos(pose[2]), math.sin(pose[2])
-    in_base = (points - pose[:2]) @ np.array([[c, -s], [s, c]])
-    return np.max(in_base @ _OUTWARD.T - _OFFSETS, axis=1)
+    return (points - pose[:2]) @ np.array([[c, -s], [s, c]])
+
+
+def _hidden(points, pose, range_min):
+    """Which points (N x 2) are in a blind spot of the scan around a base at `pose`.
+
+    That is closer than range_min to the base's center, too close to a lidar, or beside the base between the fields of
+    view of the two: a triangle on each side that reaches 0.41 m from the center, 17 cm beside the base."""
+    along, beside = np.abs(_in_base(points, pose)).T       # the blind spots are the same on all four sides
+    return (np.hypot(along, beside) < range_min + HIDDEN_MARGIN) \
+        | (np.hypot(along - LIDAR_X, beside) < LIDAR_NEAR + HIDDEN_MARGIN) \
+        | (beside < (LIDAR_X + HIDDEN_MARGIN - along) * math.tan(math.pi - LIDAR_VIEW))
+
+
+def _looked_past(points, seen, pose):
+    """Which points (N x 2) right in front of a lidar are gone: it has `seen` something farther away behind them.
+
+    It must have in every direction within LOOKED_PAST degrees, so not only past the edge of what stands there. Farther
+    to the side than 60 degrees it could have been the other lidar."""
+    gone = np.zeros(len(points), bool)
+    for towards in (1.0, -1.0):
+        ahead, left = (_in_base(seen, pose) * towards - (LIDAR_X, 0.0)).T
+        far = np.hypot(ahead, left) > LIDAR_NEAR + HIDDEN_MARGIN
+        directions = np.round(np.degrees(np.arctan2(left[far], ahead[far]))).astype(int)
+        free = np.isin(np.arange(-60, 61), directions)
+        free = np.convolve(free, np.ones(2 * LOOKED_PAST + 1), "same") > 2 * LOOKED_PAST
+        ahead, left = (_in_base(points, pose) * towards - (LIDAR_X, 0.0)).T
+        directions = np.round(np.degrees(np.arctan2(left, ahead))).astype(int)
+        gone |= (np.abs(directions) <= 60) & free[np.clip(directions + 60, 0, 120)]
+    return gone
 
 
 class BaseTrajectory:
@@ -215,7 +256,13 @@ class BaseTrajectoryController(Node):
         return [tf.transform.translation.x, tf.transform.translation.y, _yaw(tf.transform.rotation)]
 
     def _on_scan(self, scan):
-        """Keeps the points of a scan in the map frame. Its own frame is level."""
+        """Keeps the points of a scan in the map frame. Its own frame is level.
+
+        Points of earlier scans that are in a blind spot now are kept until the base has moved away from them, or
+        until a lidar sees that they are gone."""
+        pose = self._pose()
+        if pose is None:
+            return
         try:
             try:
                 tf = self._tf.lookup_transform(self._map_frame, scan.header.frame_id, Time.from_msg(scan.header.stamp))
@@ -227,9 +274,16 @@ class BaseTrajectoryController(Node):
         angles = scan.angle_min + scan.angle_increment * np.arange(len(ranges)) + _yaw(tf.transform.rotation)
         hit = np.isfinite(ranges) & (ranges >= scan.range_min) & (ranges <= scan.range_max)
         ranges, angles = ranges[hit], angles[hit]
-        origin = (tf.transform.translation.x, tf.transform.translation.y)
-        self._scan = (self.get_clock().now(),
-                      origin + ranges[:, None] * np.stack([np.cos(angles), np.sin(angles)], axis=1))
+        origin = np.array([tf.transform.translation.x, tf.transform.translation.y])
+        points = origin + ranges[:, None] * np.stack([np.cos(angles), np.sin(angles)], axis=1)
+        if self._scan is not None:
+            earlier = self._scan[1]
+            earlier = earlier[_hidden(earlier, pose, scan.range_min)]
+            earlier = earlier[_clearance(earlier, pose) > -GONE_INSIDE]
+            earlier = earlier[~_looked_past(earlier, points, pose)]
+            cells = np.round(earlier / REMEMBERED_SPACING)
+            points = np.concatenate([points, earlier[np.unique(cells, axis=0, return_index=True)[1]]])
+        self._scan = (self.get_clock().now(), points)
 
     def _way_ahead(self, trajectory, t, pose, held):
         """The poses the base takes next if nothing stops it: the control law of _run, simulated from `pose` at

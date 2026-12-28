@@ -15,6 +15,7 @@ from action_msgs.msg import GoalStatus
 from control_msgs.action import FollowJointTrajectory
 from control_msgs.msg import SpeedScalingFactor
 from geometry_msgs.msg import TransformStamped, TwistStamped
+import numpy as np
 import pytest
 import rclpy
 from rclpy.action import ActionClient
@@ -53,8 +54,9 @@ class SimulatedBase(Node):
         self.obstacle = []                 # points the lidar sees, in the map frame
         self.lidar_works = True
         self.seen_every = 1                # 2: the lidar sees the obstacle only in every second scan
+        self.blind_spots = True            # False: it sees everything from 0.3 m around the base's center on
         self.scans = 0
-        self.scan = self.create_publisher(LaserScan, "/scan", 10)
+        self.scan =self.create_publisher(LaserScan, "/scan", 10)
         self.create_timer(1.0 / 15.0, self.publish_scan)
 
     def publish_scan(self):
@@ -63,19 +65,43 @@ class SimulatedBase(Node):
         self.scans += 1
         scan = LaserScan(angle_min=-math.pi, angle_max=math.pi, angle_increment=0.001, range_min=0.3, range_max=25.0)
         scan.header.stamp, scan.header.frame_id = self.get_clock().now().to_msg(), "lidar"
+        c, s = math.cos(self.pose[2]), math.sin(self.pose[2])
+        points = np.reshape(self.obstacle if self.scans % self.seen_every == 0 else [], (-1, 2)) - self.pose[:2]
+        points = points @ [[c, -s], [s, c]]
+        if self.blind_spots:
+            points = np.concatenate([self.seen_by_a_lidar(points, 1.0), self.seen_by_a_lidar(points, -1.0)])
         ranges = [math.inf] * 6284
-        for x, y in self.obstacle if self.scans % self.seen_every == 0 else []:
-            dx, dy = x - self.pose[0], y - self.pose[1]
-            angle = math.atan2(dy, dx) - self.pose[2] - LIDAR_YAW
-            ranges[int((math.remainder(angle, 2.0 * math.pi) + math.pi) / 0.001)] = math.hypot(dx, dy)
+        for ahead, left in points:
+            angle, distance = math.atan2(left, ahead) - LIDAR_YAW, math.hypot(ahead, left)
+            if distance >= scan.range_min:
+                ranges[int((math.remainder(angle, 2.0 * math.pi) + math.pi) / 0.001)] = distance
         scan.ranges = ranges
         self.scan.publish(scan)
+
+    @staticmethod
+    def seen_by_a_lidar(points, towards):
+        """/scan is merged from two lidars, 0.235 m in front of (towards 1.0) and behind (-1.0) the center of the base.
+
+        Each one looks 120 degrees to both sides, sees nothing closer than 0.18 m, and the wall of the room where
+        nothing is in the way. Each of the points (in the frame of the base) is 1 cm wide."""
+        beams = np.radians(np.arange(-120.0, 121.0))      # one per degree, as in MuJoCo; the real ones have more
+        ahead, left = (points * towards - (0.235, 0.0)).T
+        distances = np.hypot(ahead, left)
+        hit = np.abs(beams[:, None] - np.arctan2(left, ahead)) < np.arctan2(0.005, distances)
+        ranges = np.where(hit, distances, 5.0).min(axis=1, initial=5.0)
+        beams, ranges = beams[ranges >= 0.18], ranges[ranges >= 0.18]
+        return (np.stack([ranges * np.cos(beams), ranges * np.sin(beams)], axis=1) + (0.235, 0.0)) * towards
 
     def put_leg(self, ahead, left):
         """Stands a table leg (or a person's) that far in front and to the left of the base."""
         c, s = math.cos(self.pose[2]), math.sin(self.pose[2])
         x, y = self.pose[0] + c * ahead - s * left, self.pose[1] + s * ahead + c * left
         self.obstacle = [(x + 0.03 * math.cos(0.05 * i), y + 0.03 * math.sin(0.05 * i)) for i in range(126)]
+
+    def put_thin_leg(self, ahead, left):
+        """The same with only as many points as the simulated lidars give, on the side towards the base."""
+        self.put_leg(ahead, left)
+        self.obstacle = sorted(self.obstacle, key=lambda p: math.dist(p, self.pose[:2]))[:60:6]
 
     def put_wall(self, ahead):
         """Stands a wall that far in front of the center of the base, across its way."""
@@ -308,6 +334,7 @@ def test_someone_who_steps_aside_only_pauses_the_motion(base):
     ((0.0, 0.62), (0.0, 0.3)),        # the goal is beside it, as beside a table
 ])
 def test_an_obstacle_beside_the_path_does_not_matter(base, leg, motion):
+    base.blind_spots = False
     base.put_leg(*leg)
     handle, goal = drive_towards(base, *motion, 0.0, 3.0)
     outcome = wait(handle.get_result_async())
@@ -331,6 +358,7 @@ def test_a_turn_into_an_obstacle_stops(base):
     (("leg", -0.321, 0.15), (-0.016, 0.2, 0.0), 6.0, 0.1),   # 6 mm behind a rear corner, 3 mm closer every second
 ])
 def test_a_slow_or_short_motion_into_an_obstacle_stops(base, obstacle, motion, duration, room):
+    base.blind_spots = False       # the obstacle is that close from the start
     start = list(base.pose)
     kind, *place = obstacle
     base.put_leg(*place) if kind == "leg" else base.put_wall(*place)
@@ -342,6 +370,7 @@ def test_a_slow_or_short_motion_into_an_obstacle_stops(base, obstacle, motion, d
 
 
 def test_a_short_way_forward_before_a_long_one_back_is_checked(base):
+    base.blind_spots = False
     start = list(base.pose)
     base.put_wall(0.303)
     time.sleep(0.2)
@@ -408,6 +437,44 @@ def test_an_obstacle_that_flickers_does_not_let_the_base_creep_on(base, seen_eve
     assert outcome.status == GoalStatus.STATUS_ABORTED
     assert "the lidar sees an obstacle" in outcome.result.error_string
     assert math.dist(start[:2], base.pose[:2]) < 0.27
+
+
+@pytest.mark.parametrize("leg, motion, duration", [
+    ((-0.137, -0.442), (-0.577, -0.434, 0.0), 7.2),     # to the side: the base drove into this simulated table leg
+    ((-0.159, -0.298), (-0.445, -0.114, -0.39), 7.7),   # along it, with a turn
+    ((0.60, 0.0), (0.5, 0.0, 0.0), 8.0),                # straight ahead, just in front of a lidar
+    ((-0.60, 0.05), (-0.5, 0.0, 0.0), 8.0),             # and backwards
+])
+def test_an_obstacle_that_leaves_the_lidars_sight_still_holds_the_base(base, leg, motion, duration):
+    """Slowly: a fast base holds while the lidar still sees it."""
+    base.put_thin_leg(*leg)
+    handle, _ = drive_towards(base, *motion, duration)
+    outcome = wait(handle.get_result_async(), timeout=25.0)
+    assert outcome.status == GoalStatus.STATUS_ABORTED
+    assert "the lidar sees an obstacle" in outcome.result.error_string
+    assert base.left_arm_factors().count(0.0) == 1
+
+
+def test_an_obstacle_out_of_the_lidars_sight_counts_for_the_next_goal_too(base):
+    base.put_thin_leg(0.0, -0.41)
+    handle, _ = drive_towards(base, 0.0, -0.1, 0.0, 2.0)
+    outcome = wait(handle.get_result_async())
+    assert outcome.status == GoalStatus.STATUS_SUCCEEDED, outcome.result.error_string
+    start = list(base.pose)
+    handle, _ = drive_towards(base, 0.0, -0.1, 0.0, 2.0)
+    outcome = wait(handle.get_result_async())
+    assert outcome.status == GoalStatus.STATUS_ABORTED
+    assert math.dist(start[:2], base.pose[:2]) < 0.02
+    # Once the base has moved away the lidar sees that place again, and that the leg is gone.
+    handle, _ = drive_towards(base, 0.0, 0.2, 0.0, 2.0)
+    outcome = wait(handle.get_result_async())
+    assert outcome.status == GoalStatus.STATUS_SUCCEEDED, outcome.result.error_string
+    base.obstacle = []
+    time.sleep(0.2)
+    handle, goal = drive_towards(base, 0.0, -0.4, 0.0, 3.0)
+    outcome = wait(handle.get_result_async())
+    assert outcome.status == GoalStatus.STATUS_SUCCEEDED, outcome.result.error_string
+    assert math.dist(goal[:2], base.pose[:2]) < 0.04
 
 
 def test_cancel_and_a_new_goal_end_a_hold(base):

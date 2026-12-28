@@ -781,10 +781,17 @@ again to the arm + lift group for the last centimetres.
       holds base, lift and arms while something is in the way, and gives up
       after 5 s. The lidars see one plane about 0.3 m above the floor: no
       tabletops, no low objects. Something that comes at the robot from outside
-      its path does not stop it. `/scan` has nothing within 0.3 m of the base's
-      center. Without a scan for 1 s, the base does not drive. It keeps 3 cm of
-      distance and can drive 1 to 2 cm past its goal before it settles, so a goal
-      needs about 6 cm of room in front of furniture.
+      its path does not stop it. Without a scan for 1 s, the base does not
+      drive. It keeps 3 cm of distance and can drive 1 to 2 cm past its goal
+      before it settles, so a goal needs about 6 cm of room in front of
+      furniture.
+    - `/scan` has blind spots next to the base: up to 17 cm beside it, between
+      the ±120° views of the two lidars, and in MuJoCo 11 cm in front of it and
+      13 cm behind it, closer than a lidar can see. An obstacle that was seen
+      before it got there is remembered until the base has moved away from it.
+      Someone who steps out of the blind spot beside the base therefore still
+      blocks it on that side. An obstacle that was never seen, because it stood
+      there when the node started or came in unnoticed, does not stop the base.
 
     The lidars also see the robot itself. A hand, a held object, a tied-up arm or
     a cable that hangs 0.3 m above the floor in the base's way counts as an
