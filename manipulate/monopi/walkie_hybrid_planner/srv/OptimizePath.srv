@@ -1,0 +1,36 @@
+# One path request from the MoveIt plugin (walkie_hybrid_planner/HybridPlanner) to the GPU optimizer
+# (hybrid_optimizer_server). Positions are in the planning frame; a planar base is three variables
+# <joint>/x, <joint>/y, <joint>/theta.
+
+string robot_description          # move_group's URDF; the server rebuilds its model when it changes
+string group_name
+string[] joint_names              # the group's variables, in this order in goal_positions and in the response
+float64[] goal_positions
+string[] state_names              # the start state: every variable of the robot model
+float64[] state_positions
+float64[] workspace_min           # base x/y box (x, y); empty: unbounded
+float64[] workspace_max
+float64 timeout                   # s the plugin waits for the response
+
+# World obstacles, all as oriented boxes in the planning frame (cylinders, spheres and meshes as their
+# bounding boxes). Octomap voxels come separately, as axis-aligned cubes.
+string[] object_ids
+uint32[] box_object               # index into object_ids, per box
+geometry_msgs/Pose[] box_poses
+geometry_msgs/Vector3[] box_sizes # full edge lengths [m]
+uint32[] voxel_object             # index into object_ids, per voxel
+float32[] voxel_centers           # x, y, z per voxel, flattened
+float32[] voxel_sizes             # edge length per voxel [m]
+
+# Collisions the allowed collision matrix allows: object_ids[allowed_object[i]] with link allowed_link[i]
+uint32[] allowed_object
+string[] allowed_link
+---
+bool success
+string message
+string stage                      # optimizer stage that found the paths: "1 seed" or "4 seeds"
+float64 time_s
+# Candidate paths, best first, each candidate_lengths[k] waypoints of joint_names (start and goal
+# included), flattened. The plugin keeps the first one that MoveIt finds valid.
+uint32[] candidate_lengths
+float64[] positions

@@ -1,0 +1,9 @@
+<library path="walkie_hybrid_planner_plugin">
+  <class name="walkie_hybrid_planner/HybridPlanner" type="walkie_hybrid_planner::HybridPlannerManager"
+         base_class_type="planning_interface::PlannerManager">
+    <description>
+      GPU trajectory optimizer (hybrid_optimizer_server) first; paths MoveIt finds valid are returned,
+      otherwise the request goes to the fallback planner (OMPL RRT-Connect by default).
+    </description>
+  </class>
+</library>

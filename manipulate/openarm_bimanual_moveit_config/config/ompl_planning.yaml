@@ -26,7 +26,7 @@ planning_plugins:
 request_adapters:
   - default_planning_request_adapters/ResolveConstraintFrames
   - default_planning_request_adapters/ValidateWorkspaceBounds
-  - default_planning_request_adapters/CheckStartStateBounds
+  # - default_planning_request_adapters/CheckStartStateBounds
   - default_planning_request_adapters/CheckStartStateCollision
 response_adapters:
   - default_planning_response_adapters/AddTimeOptimalParameterization
@@ -131,6 +131,18 @@ right_arm_lift:
     - BITstar
     - TRRT
 both_arms_lift:
+  longest_valid_segment_fraction: 0.003
+  default_planner_config: RRTConnect
+  planner_configs:
+    - RRTConnect
+    - RRT
+    - RRTstar
+    - BKPIECE
+    - BITstar
+    - TRRT
+# Base + lift + arms (planar virtual joint; only with map_frame). The base x/y range is the
+# request's workspace_parameters box, so keep that box small around the base start and goal.
+whole_body:
   longest_valid_segment_fraction: 0.003
   default_planner_config: RRTConnect
   planner_configs:

@@ -1,0 +1,6 @@
+#!/usr/bin/env python3
+# Run through launch/hybrid_optimizer.launch.py, which puts the package's venv (PyTorch) on PYTHONPATH.
+from walkie_hybrid_optimizer.server import main
+
+if __name__ == "__main__":
+    main()

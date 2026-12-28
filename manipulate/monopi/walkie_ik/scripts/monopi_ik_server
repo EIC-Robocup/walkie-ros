@@ -1,0 +1,6 @@
+#!/usr/bin/env python3
+"""Goal IK service of the MonoPi pipeline (walkie_ik.ik_server)."""
+from walkie_ik.ik_server import main
+
+if __name__ == "__main__":
+    main()

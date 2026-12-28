@@ -5,25 +5,53 @@ Starts robot_state_publisher with the URDF expanded for ros2_control:=mujoco,
 mujoco_ros2_control's ros2_control_node (simulator and controller manager in one
 process, which also publishes the sensors), the controller spawners, twist_mux,
 dual_laser_merger for /scan, robot_self_filter for the head 3D lidar cloud
-(/unilidar/cloud to /unilidar/cloud/filtered), the walkie_tf server, and RViz.
+(/unilidar/cloud to /unilidar/cloud/filtered), depth_image_proc for the head
+camera point cloud (/zed_head/zed_node/point_cloud/cloud_registered), the
+walkie_tf server, and RViz.
 Every node runs on simulated time from /clock.
+
+With world:=NAME, the exported world NAME (see robot_bringup.mujoco_launch) is
+assembled with Walkie into a cached MJCF before the simulator starts, and that
+file replaces mujoco_model. Without world, mujoco_model is used unchanged.
 """
 import os
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, Shutdown
+from launch.actions import (
+    DeclareLaunchArgument, IncludeLaunchDescription, LogInfo, OpaqueFunction,
+    SetLaunchConfiguration, Shutdown,
+)
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import Command, FindExecutable, LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
+from robot_bringup.mujoco_launch import (
+    declare_world_arguments, prepare_world_from_context, with_viewer_backend,
+)
+
+
+def _resolve_world(context, *, description_dir, default_model):
+    """Replace mujoco_model with the prepared world before xacro reads it."""
+    prepared = prepare_world_from_context(
+        context, description_dir=description_dir,
+        replaced_defaults={"mujoco_model": default_model},
+    )
+    if prepared is None:
+        return []
+    return [
+        SetLaunchConfiguration("mujoco_model", prepared["model_path"]),
+        LogInfo(msg=f"Prepared world variant {prepared['variant']}: "
+                    f"{prepared['model_path']}"),
+    ]
 
 
 def generate_launch_description():
     pkg_robot_bringup = get_package_share_directory("robot_bringup")
     pkg_walkie_description = get_package_share_directory("walkie_description")
 
+    default_model = os.path.join(pkg_walkie_description, "mujoco", "scene.xml")
     robot_xacro = os.path.join(pkg_walkie_description, "robots", "gz_walkie.urdf.xacro")
     controllers_yaml = os.path.join(
         pkg_walkie_description, "config", "ros2_controller", "mujoco_controllers.yaml"
@@ -41,8 +69,9 @@ def generate_launch_description():
 
     declare_mujoco_model_arg = DeclareLaunchArgument(
         "mujoco_model",
-        default_value=os.path.join(pkg_walkie_description, "mujoco", "scene.xml"),
-        description="MJCF scene to load. It must include walkie.xml and a plane geom named floor",
+        default_value=default_model,
+        description="MJCF scene to load without world. It must include walkie.xml "
+                    "and a plane geom named floor",
     )
     declare_headless_arg = DeclareLaunchArgument(
         "headless",
@@ -202,6 +231,23 @@ def generate_launch_description():
         }.items(),
     )
 
+    # The head camera publishes a depth image only. The real ZED wrapper and the Gazebo
+    # bridge also publish its point cloud, which MoveIt's octomap reads, so it is made here
+    # under the same name. Pixels with no hit read the camera's far plane (about 110 m);
+    # consumers drop them by range.
+    head_camera_cloud = Node(
+        package="depth_image_proc",
+        executable="point_cloud_xyz_node",
+        name="zed_head_point_cloud",
+        output="screen",
+        parameters=[{"use_sim_time": True}],
+        remappings=[
+            ("image_rect", "/zed_head/zed_node/depth/depth_registered"),
+            ("camera_info", "/zed_head/zed_node/depth/camera_info"),
+            ("points", "/zed_head/zed_node/point_cloud/cloud_registered"),
+        ],
+    )
+
     walkie_tf_server = Node(
         package="walkie_tf",
         executable="tf_server",
@@ -221,18 +267,26 @@ def generate_launch_description():
 
     ld = LaunchDescription()
 
+    for declare_world_arg in declare_world_arguments():
+        ld.add_action(declare_world_arg)
     ld.add_action(declare_mujoco_model_arg)
     ld.add_action(declare_headless_arg)
     ld.add_action(declare_use_rviz_arg)
     ld.add_action(declare_rviz_config_arg)
+    # Runs before every node, so xacro and the simulator see the prepared model.
+    ld.add_action(OpaqueFunction(function=_resolve_world, kwargs={
+        "description_dir": pkg_walkie_description,
+        "default_model": default_model,
+    }))
 
     ld.add_action(robot_state_publisher)
-    ld.add_action(mujoco_ros2_control)
+    ld.add_action(with_viewer_backend(mujoco_ros2_control))
     ld.add_action(base_controllers_spawner)
     ld.add_action(upper_body_controllers_spawner)
     ld.add_action(twist_mux)
     ld.add_action(dual_laser_merger)
     ld.add_action(unitree_self_filter)
+    ld.add_action(head_camera_cloud)
     ld.add_action(walkie_tf_server)
     ld.add_action(rviz)
 

@@ -168,3 +168,21 @@ joint_limits:
     has_acceleration_limits: true
     max_acceleration: 0.02  # gentle ramp (0.02 m/s² → reaches 0.03 m/s in 1.5 s)
     max_deceleration: -0.02
+  # Base of the whole_body group (planar virtual joint, only with map_frame). The trajectory is
+  # time-parameterized with these, then scaled by the request's scaling factors;
+  # whole_body_executor.py drives the base through cmd_vel.
+  virtual_joint/x:
+    has_velocity_limits: true
+    max_velocity: 0.4
+    has_acceleration_limits: true
+    max_acceleration: 0.4
+  virtual_joint/y:
+    has_velocity_limits: true
+    max_velocity: 0.4
+    has_acceleration_limits: true
+    max_acceleration: 0.4
+  virtual_joint/theta:
+    has_velocity_limits: true
+    max_velocity: 0.8
+    has_acceleration_limits: true
+    max_acceleration: 0.8

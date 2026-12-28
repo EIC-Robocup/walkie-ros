@@ -221,3 +221,6 @@ hardware/camera/zed-ros2-wrapper/
 .pixi/*
 !.pixi/config.toml
 
+
+# Planner research and earlier benchmarks: kept locally, not part of the repository
+experiments/

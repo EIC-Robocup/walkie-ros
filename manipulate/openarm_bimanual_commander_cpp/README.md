@@ -48,7 +48,14 @@ All arm groups run with `maxVelocityScalingFactor=1.0`, `planningTime=1.0s`, `nu
 ```bash
 # Requires openarm_bimanual_moveit_config to be sourced
 ros2 launch openarm_bimanual_commander_cpp commander.launch.py
+# Plan with MonoPi (GPU optimizer + goal IK, OMPL fallback); MoveIt from walkie_hybrid_planner's moveit_hybrid.launch.py
+ros2 launch openarm_bimanual_commander_cpp commander.launch.py use_monopi:=true
 ```
+
+With `use_monopi:=true` (parameter `use_monopi`, read per command), joint and named goals plan with the MoveIt
+pipeline `MonoPi`, and pose goals of `left_arm`, `right_arm`, `left_arm_lift` and `right_arm_lift` first get a
+goal configuration from `/monopi_ik/solve`. Whatever that cannot do is planned as without it. See
+[MonoPi](../monopi/README.md#with-the-commander).
 
 ---
 
@@ -306,3 +313,4 @@ For high-rate joint position streaming **with collision checking**, see `walkie_
 - `tf2_ros`, `tf2_geometry_msgs`
 - `control_msgs` (GripperCommand)
 - `openarm_bimanual_moveit_config` (SRDF, kinematics, joint limits)
+- `walkie_hybrid_planner` (service type `SolveIK`), `walkie_ik` (run with `use_monopi:=true`): [MonoPi](../monopi/README.md)

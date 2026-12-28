@@ -1,0 +1,26 @@
+# MoveIt planning pipeline "MonoPi". launch/moveit_hybrid.launch.py adds it to move_group (it does not
+# replace the default pipeline "ompl"). Request and response adapters and start_state_max_bounds_error are copied from the
+# "ompl" pipeline by that launch file, so both pipelines time and check paths the same way.
+planning_plugins:
+  - walkie_hybrid_planner/HybridPlanner
+
+# GPU optimizer (launch/hybrid_optimizer.launch.py)
+optimizer_service: /hybrid_optimizer_server/optimize
+optimizer_timeout: 2.0          # s; a later answer is dropped and the fallback plans
+
+# Fallback: OMPL with the "ompl" pipeline's parameters (planner configs per group, RRT-Connect by default).
+# The request's planner_id (e.g. RRTConnect) is passed on.
+fallback_planner: ompl_interface/OMPLPlanner
+fallback_namespace: ompl
+
+# Checks on the optimizer's paths (MoveIt's collision checking, path constraints, bounds)
+validation_resolution: 0.015    # m: the fastest-moving point of the robot moves at most this per checked state
+chaikin_rounds: 3               # corner cutting before the check (fewer rounds, then none, if a curve fails)
+start_bounds_tolerance: 0.01    # rad|m: a start state this far past a joint limit is clamped onto it (sim and real
+                                #   joints settle ~1e-3 past a limit; OMPL rejects such a start as "invalid bounds")
+spin_check: true                # reject a base that turns more than its heading change + pi
+repeat_window: 5.0              # s: the same start and goal again within this time go to the fallback
+
+# Scene sent to the optimizer
+region_margin: 1.6              # m around the start and goal base: octomap voxels outside are left out
+max_voxels: 40000

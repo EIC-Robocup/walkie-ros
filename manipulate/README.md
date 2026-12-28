@@ -11,6 +11,9 @@ This package contains the MoveIt 2 configuration files for the left arm. This in
 ### [freedrive](./freedrive)
 Package `walkie_freedrive`: a ros2_control controller and the script `freedrive.py` to guide the real OpenArms by hand. See [freedrive/README.md](./freedrive/README.md).
 
+### [monopi](./monopi)
+MonoPi: the MoveIt planning pipeline `MonoPi` (GPU trajectory optimizer with OMPL fallback, package `walkie_hybrid_planner`) and its goal IK (package `walkie_ik`). The bimanual commander uses both with `use_monopi:=true`.
+
 ### [my_robot_interfaces](./my_robot_interfaces)
 This package defines custom interfaces (messages, services, actions) used by the manipulation packages. It ensures consistent communication types between nodes.
 
