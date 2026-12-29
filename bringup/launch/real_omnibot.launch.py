@@ -368,6 +368,10 @@ def generate_launch_description():
             {"max_speed_rad_s": 0.3},
             {"min_duration_s": 5.0},
             {"settle_delay_s": 0.6},
+            {"close_grippers": True},
+            {"gripper_target": 0.0},
+            {"gripper_max_speed_m_s": 0.03},
+            {"gripper_min_duration_s": 1.0},
         ],
         condition=arm_home_condition,
     )

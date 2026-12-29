@@ -18,7 +18,7 @@ import sys
 
 import rclpy
 from builtin_interfaces.msg import Duration
-from control_msgs.action import FollowJointTrajectory
+from control_msgs.action import FollowJointTrajectory, GripperCommand
 from rclpy.action import ActionClient
 from rclpy.node import Node
 from sensor_msgs.msg import JointState
@@ -62,6 +62,11 @@ class OpenArmStartupHome(Node):
         self.declare_parameter('result_timeout_s', 60.0)
         self.declare_parameter('already_home_tol_rad', 0.005)
         self.declare_parameter('joint_states_topic', '/joint_states')
+        self.declare_parameter('close_grippers', True)
+        self.declare_parameter('gripper_target', 0.0)
+        self.declare_parameter('gripper_max_speed_m_s', 0.03)
+        self.declare_parameter('gripper_min_duration_s', 1.0)
+        self.declare_parameter('gripper_already_closed_tol_m', 0.001)
 
         self.arms = list(self.get_parameter('arms').value)
         self.right_joint2_fixed = bool(self.get_parameter('right_joint2_fixed').value)
@@ -74,10 +79,23 @@ class OpenArmStartupHome(Node):
         self.already_home_tol_rad = max(
             0.0, float(self.get_parameter('already_home_tol_rad').value)
         )
+        self.close_grippers = bool(self.get_parameter('close_grippers').value)
+        self.gripper_target = float(self.get_parameter('gripper_target').value)
+        self.gripper_max_speed_m_s = max(
+            0.005, float(self.get_parameter('gripper_max_speed_m_s').value)
+        )
+        self.gripper_min_duration_s = max(
+            0.2, float(self.get_parameter('gripper_min_duration_s').value)
+        )
+        self.gripper_already_closed_tol_m = max(
+            0.0, float(self.get_parameter('gripper_already_closed_tol_m').value)
+        )
         js_topic = str(self.get_parameter('joint_states_topic').value)
 
         self._arm_configs = {}
         self._action_clients = {}
+        self._gripper_configs = {}
+        self._gripper_clients = {}
         for arm in self.arms:
             if arm not in ('left', 'right'):
                 raise ValueError(f'Unsupported arm name: {arm!r} (expected left or right)')
@@ -92,6 +110,12 @@ class OpenArmStartupHome(Node):
             action_name = f'/{arm}_joint_trajectory_controller/follow_joint_trajectory'
             self._arm_configs[arm] = (joint_names, target, action_name)
             self._action_clients[arm] = ActionClient(self, FollowJointTrajectory, action_name)
+
+            if self.close_grippers:
+                gripper_joint = f'openarm_{arm}_finger_joint1'
+                gripper_action = f'/{arm}_gripper_controller/gripper_cmd'
+                self._gripper_configs[arm] = (gripper_joint, gripper_action)
+                self._gripper_clients[arm] = ActionClient(self, GripperCommand, gripper_action)
 
         self._joint_positions = {}
         self._js_sub = self.create_subscription(JointState, js_topic, self._js_cb, 10)
@@ -121,11 +145,95 @@ class OpenArmStartupHome(Node):
             rclpy.spin_once(self, timeout_sec=0.05)
         return False
 
+    def _smooth_close_grippers(self) -> int:
+        if not self.close_grippers:
+            return 0
+
+        to_move = {}
+        for arm, (joint_name, action_name) in self._gripper_configs.items():
+            start_pos = self._joint_positions[joint_name]
+            delta = abs(self.gripper_target - start_pos)
+            if delta <= self.gripper_already_closed_tol_m:
+                self.get_logger().info(
+                    f'{arm} gripper already at target ({start_pos:.4f} m), skipping'
+                )
+                continue
+            duration_s = max(
+                self.gripper_min_duration_s,
+                delta / self.gripper_max_speed_m_s,
+            )
+            to_move[arm] = (start_pos, duration_s, action_name)
+            self.get_logger().info(
+                f'Closing {arm} gripper smoothly via {action_name}: '
+                f'{start_pos:.4f} -> {self.gripper_target:.4f} m over {duration_s:.2f}s'
+            )
+
+        if not to_move:
+            return 0
+
+        # GripperActionController writes position directly without internal
+        # interpolation, so stream smoothstep waypoints at 10 Hz instead of
+        # snapping straight to 0.0 in one step.
+        step_period_s = 0.1
+        start_ns = self.get_clock().now().nanoseconds
+        last_final_futures = {}
+        while rclpy.ok():
+            elapsed_s = (self.get_clock().now().nanoseconds - start_ns) / 1e9
+            all_done = True
+            for arm, (start_pos, duration_s, _) in to_move.items():
+                if arm in last_final_futures:
+                    continue
+                alpha = min(1.0, max(0.0, elapsed_s / duration_s))
+                smooth = alpha * alpha * (3.0 - 2.0 * alpha)
+                pos = start_pos + (self.gripper_target - start_pos) * smooth
+                goal = GripperCommand.Goal()
+                goal.command.position = pos
+                goal.command.max_effort = 0.0
+                future = self._gripper_clients[arm].send_goal_async(goal)
+                if alpha >= 1.0:
+                    last_final_futures[arm] = future
+                else:
+                    all_done = False
+
+            if all_done:
+                break
+
+            next_ns = self.get_clock().now().nanoseconds + int(step_period_s * 1e9)
+            self._wait_until(
+                lambda: self.get_clock().now().nanoseconds >= next_ns,
+                step_period_s + 0.5,
+            )
+
+        exit_code = 0
+        for arm, send_future in last_final_futures.items():
+            if not self._wait_for_future(send_future, 5.0):
+                self.get_logger().error(f'{arm} gripper final goal response timed out')
+                exit_code = 1
+                continue
+            goal_handle = send_future.result()
+            if goal_handle is None or not goal_handle.accepted:
+                self.get_logger().error(f'{arm} gripper final goal was rejected')
+                exit_code = 1
+                continue
+            result_future = goal_handle.get_result_async()
+            if not self._wait_for_future(result_future, 5.0):
+                self.get_logger().warn(f'{arm} gripper final result timed out')
+            else:
+                self.get_logger().info(f'{arm} gripper closed')
+        return exit_code
+
     def run(self) -> int:
-        # 1. Wait for every arm's FollowJointTrajectory action server.
+        # 1. Wait for every arm's FollowJointTrajectory (and gripper) action server.
         for arm, (_, _, action_name) in self._arm_configs.items():
             self.get_logger().info(f'Waiting for {action_name}...')
             if not self._action_clients[arm].wait_for_server(timeout_sec=self.server_timeout_s):
+                self.get_logger().error(
+                    f'Timed out waiting for {action_name} after {self.server_timeout_s:.1f}s'
+                )
+                return 1
+        for arm, (_, action_name) in self._gripper_configs.items():
+            self.get_logger().info(f'Waiting for {action_name}...')
+            if not self._gripper_clients[arm].wait_for_server(timeout_sec=self.server_timeout_s):
                 self.get_logger().error(
                     f'Timed out waiting for {action_name} after {self.server_timeout_s:.1f}s'
                 )
@@ -134,7 +242,7 @@ class OpenArmStartupHome(Node):
         # 2. Wait for valid measured joint states for every joint we will move.
         required_joints = [
             j for (joint_names, _, _) in self._arm_configs.values() for j in joint_names
-        ]
+        ] + [j for (j, _) in self._gripper_configs.values()]
         self.get_logger().info(
             f'Waiting for valid joint states ({len(required_joints)} joints)...'
         )
@@ -159,7 +267,10 @@ class OpenArmStartupHome(Node):
                 self.settle_delay_s + 1.0,
             )
 
-        # 4. Dispatch smooth home trajectories to all arms concurrently.
+        # 4. Smoothly close grippers while arms hold, or ramp arms to home.
+        exit_code = self._smooth_close_grippers()
+
+        # 5. Dispatch smooth home trajectories to all arms concurrently.
         pending = {}
         max_duration_s = 0.0
         for arm, (joint_names, target, action_name) in self._arm_configs.items():
@@ -193,11 +304,10 @@ class OpenArmStartupHome(Node):
             pending[arm] = self._action_clients[arm].send_goal_async(goal)
 
         if not pending:
-            return 0
+            return exit_code
 
-        # 5. Wait for goal acceptance.
+        # 6. Wait for goal acceptance.
         result_futures = {}
-        exit_code = 0
         for arm, send_future in pending.items():
             if not self._wait_for_future(send_future, 10.0):
                 self.get_logger().error(f'{arm} arm home goal response timed out')
