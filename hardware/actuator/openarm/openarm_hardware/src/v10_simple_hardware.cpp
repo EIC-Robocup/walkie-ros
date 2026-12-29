@@ -17,6 +17,8 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cmath>
+#include <limits>
 #include <thread>
 #include <vector>
 
@@ -25,6 +27,14 @@
 #include "rclcpp/rclcpp.hpp"
 
 namespace openarm_hardware {
+
+namespace {
+bool motor_has_telemetry(const openarm::damiao_motor::Motor& motor) {
+  return motor.get_state_tmos() != 0 || motor.get_state_trotor() != 0 ||
+         motor.get_position() != 0.0 || motor.get_velocity() != 0.0 ||
+         motor.get_torque() != 0.0;
+}
+}  // namespace
 
 OpenArm_v10HW::OpenArm_v10HW() = default;
 
@@ -81,6 +91,12 @@ bool OpenArm_v10HW::parse_config(const hardware_interface::HardwareInfo& info) {
     if (it != info.hardware_parameters.end()) {
       gripper_kd_ = std::stod(it->second);
     }
+  }
+
+  // Optional startup kp ramp duration (s) to avoid torque snap on enable.
+  it = info.hardware_parameters.find("startup_kp_ramp_s");
+  if (it != info.hardware_parameters.end()) {
+    startup_kp_ramp_s_ = std::max(0.0, std::stod(it->second));
   }
 
   // Parse KDL dynamics-compensation parameters (all optional).
@@ -204,14 +220,19 @@ hardware_interface::CallbackReturn OpenArm_v10HW::on_init(
                                  DEFAULT_GRIPPER_RECV_CAN_ID);
   }
 
-  // Initialize state and command vectors based on generated joint count
+  // Initialize state and command vectors based on generated joint count.
+  // Commands start as NaN until on_activate() seeds them from verified motor
+  // positions so an uninitialized buffer can never snap joints to 0.0.
+  const double nan = std::numeric_limits<double>::quiet_NaN();
   const size_t total_joints = joint_names_.size();
-  pos_commands_.resize(total_joints, 0.0);
-  vel_commands_.resize(total_joints, 0.0);
-  tau_commands_.resize(total_joints, 0.0);
-  pos_states_.resize(total_joints, 0.0);
-  vel_states_.resize(total_joints, 0.0);
-  tau_states_.resize(total_joints, 0.0);
+  pos_commands_.assign(total_joints, nan);
+  vel_commands_.assign(total_joints, 0.0);
+  tau_commands_.assign(total_joints, 0.0);
+  pos_states_.assign(total_joints, 0.0);
+  vel_states_.assign(total_joints, 0.0);
+  tau_states_.assign(total_joints, 0.0);
+  hold_positions_.assign(total_joints, nan);
+  activated_ = false;
 
   // Initialize KDL dynamics for gravity / coriolis compensation. Prefer the
   // URDF embedded in HardwareInfo (provided by ros2_control), fall back to a
@@ -261,10 +282,12 @@ hardware_interface::CallbackReturn OpenArm_v10HW::on_init(
 
 hardware_interface::CallbackReturn OpenArm_v10HW::on_configure(
     const rclcpp_lifecycle::State& /*previous_state*/) {
-  // Set callback mode to ignore during configuration
+  // Query initial state while motors remain disabled.
+  openarm_->set_callback_mode_all(openarm::damiao_motor::CallbackMode::STATE);
   openarm_->refresh_all();
   std::this_thread::sleep_for(std::chrono::milliseconds(100));
-  openarm_->recv_all();
+  openarm_->recv_all(2000);
+  sync_states_from_motors();
 
   return CallbackReturn::SUCCESS;
 }
@@ -306,14 +329,37 @@ hardware_interface::CallbackReturn OpenArm_v10HW::on_activate(
     const rclcpp_lifecycle::State& /*previous_state*/) {
   RCLCPP_INFO(rclcpp::get_logger("OpenArm_v10HW"), "Activating OpenArm V10...");
   openarm_->set_callback_mode_all(openarm::damiao_motor::CallbackMode::STATE);
+
+  // Read and verify real positions for every motor BEFORE enabling torque so
+  // joints hold their actual resting pose instead of jumping to 0.0.
+  if (!refresh_and_verify_motors(/*timeout_ms=*/500)) {
+    RCLCPP_ERROR(rclcpp::get_logger("OpenArm_v10HW"),
+                 "Aborting activation on %s: did not receive initial state "
+                 "from all motors",
+                 can_interface_.c_str());
+    return CallbackReturn::ERROR;
+  }
+
+  sync_states_from_motors();
+  for (size_t i = 0; i < joint_names_.size(); ++i) {
+    pos_commands_[i] = pos_states_[i];
+    vel_commands_[i] = 0.0;
+    tau_commands_[i] = 0.0;
+    hold_positions_[i] = pos_states_[i];
+  }
+  activated_ = true;
+  ramp_start_time_ = std::chrono::steady_clock::now();
+
+  // Enable motors and immediately send a hold-current-position frame with
+  // gravity feedforward (and kp=0 if startup soft-ramp is enabled).
   openarm_->enable_all();
-  std::this_thread::sleep_for(std::chrono::milliseconds(100));
-  openarm_->recv_all();
+  const double initial_kp_scale = (startup_kp_ramp_s_ > 0.0) ? 0.0 : 1.0;
+  send_mit_commands(initial_kp_scale);
+  openarm_->recv_all(2000);
 
-  // Return to zero position
-  return_to_zero();
-
-  RCLCPP_INFO(rclcpp::get_logger("OpenArm_v10HW"), "OpenArm V10 activated");
+  RCLCPP_INFO(rclcpp::get_logger("OpenArm_v10HW"),
+              "OpenArm V10 activated (holding measured pose, kp_ramp=%.2fs)",
+              startup_kp_ramp_s_);
   return CallbackReturn::SUCCESS;
 }
 
@@ -321,6 +367,11 @@ hardware_interface::CallbackReturn OpenArm_v10HW::on_deactivate(
     const rclcpp_lifecycle::State& /*previous_state*/) {
   RCLCPP_INFO(rclcpp::get_logger("OpenArm_v10HW"),
               "Deactivating OpenArm V10...");
+
+  activated_ = false;
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  std::fill(pos_commands_.begin(), pos_commands_.end(), nan);
+  std::fill(hold_positions_.begin(), hold_positions_.end(), nan);
 
   // Disable all motors (like full_arm.cpp exit)
   openarm_->disable_all();
@@ -336,7 +387,32 @@ hardware_interface::return_type OpenArm_v10HW::read(
   // Receive all motor states
   openarm_->refresh_all();
   openarm_->recv_all();
+  sync_states_from_motors();
 
+  return hardware_interface::return_type::OK;
+}
+
+hardware_interface::return_type OpenArm_v10HW::write(
+    const rclcpp::Time& /*time*/, const rclcpp::Duration& /*period*/) {
+  if (!activated_) {
+    return hardware_interface::return_type::OK;
+  }
+
+  double kp_scale = 1.0;
+  if (startup_kp_ramp_s_ > 0.0) {
+    const double elapsed_s = std::chrono::duration<double>(
+                                 std::chrono::steady_clock::now() -
+                                 ramp_start_time_)
+                                 .count();
+    kp_scale = std::clamp(elapsed_s / startup_kp_ramp_s_, 0.0, 1.0);
+  }
+
+  send_mit_commands(kp_scale);
+  openarm_->recv_all(1000);
+  return hardware_interface::return_type::OK;
+}
+
+void OpenArm_v10HW::sync_states_from_motors() {
   // Read arm joint states
   const auto& arm_motors = openarm_->get_arm().get_motors();
   for (size_t i = 0; i < ARM_DOF && i < arm_motors.size(); ++i) {
@@ -363,12 +439,71 @@ hardware_interface::return_type OpenArm_v10HW::read(
       tau_states_[ARM_DOF] = gripper_motors[0].get_torque();
     }
   }
-
-  return hardware_interface::return_type::OK;
 }
 
-hardware_interface::return_type OpenArm_v10HW::write(
-    const rclcpp::Time& /*time*/, const rclcpp::Duration& /*period*/) {
+bool OpenArm_v10HW::refresh_and_verify_motors(int timeout_ms) {
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+
+  // Always issue at least one fresh per-motor refresh even if telemetry was
+  // seen earlier (e.g. during on_configure() or a prior activation cycle).
+  const size_t expected_gripper = hand_ ? 1 : 0;
+  std::vector<bool> arm_refreshed(ARM_DOF, false);
+  std::vector<bool> gripper_refreshed(expected_gripper, false);
+
+  while (true) {
+    bool all_ok = true;
+
+    for (size_t i = 0; i < ARM_DOF; ++i) {
+      openarm_->get_arm().refresh_one(static_cast<int>(i));
+      openarm_->recv_all(5000);
+      const auto motor = openarm_->get_arm().get_motor(static_cast<int>(i));
+      if (motor_has_telemetry(motor)) {
+        arm_refreshed[i] = true;
+      } else {
+        all_ok = false;
+      }
+    }
+
+    if (hand_) {
+      openarm_->get_gripper().refresh_one(0);
+      openarm_->recv_all(5000);
+      const auto* gripper = openarm_->get_gripper().get_motor();
+      if (gripper != nullptr && motor_has_telemetry(*gripper)) {
+        gripper_refreshed[0] = true;
+      } else {
+        all_ok = false;
+      }
+    }
+
+    if (all_ok) {
+      return true;
+    }
+
+    if (std::chrono::steady_clock::now() >= deadline) {
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+
+  for (size_t i = 0; i < ARM_DOF; ++i) {
+    if (!arm_refreshed[i]) {
+      RCLCPP_ERROR(rclcpp::get_logger("OpenArm_v10HW"),
+                   "No telemetry from %s (recv CAN ID 0x%02X) on %s",
+                   joint_names_[i].c_str(), DEFAULT_RECV_CAN_IDS[i],
+                   can_interface_.c_str());
+    }
+  }
+  if (hand_ && !gripper_refreshed[0]) {
+    RCLCPP_ERROR(rclcpp::get_logger("OpenArm_v10HW"),
+                 "No telemetry from %s (recv CAN ID 0x%02X) on %s",
+                 joint_names_[ARM_DOF].c_str(), DEFAULT_GRIPPER_RECV_CAN_ID,
+                 can_interface_.c_str());
+  }
+  return false;
+}
+
+void OpenArm_v10HW::send_mit_commands(double kp_scale) {
   // Compute gravity / coriolis feedforward torques from current measured state.
   // Using pos_states_ rather than pos_commands_ avoids fighting the controller
   // tracking error when the goal first changes.
@@ -386,45 +521,41 @@ hardware_interface::return_type OpenArm_v10HW::write(
     }
   }
 
-  // Control arm motors with MIT control
+  // Control arm motors with MIT control. Fall back to the seeded hold position
+  // if a command interface is still NaN (e.g. before a controller activates).
   std::vector<openarm::damiao_motor::MITParam> arm_params;
+  arm_params.reserve(ARM_DOF);
   for (size_t i = 0; i < ARM_DOF; ++i) {
-    double tau_ff = tau_commands_[i];
+    double q_cmd = pos_commands_[i];
+    if (!std::isfinite(q_cmd)) {
+      q_cmd = std::isfinite(hold_positions_[i]) ? hold_positions_[i]
+                                                : pos_states_[i];
+    } else {
+      hold_positions_[i] = q_cmd;
+    }
+    const double dq_cmd = std::isfinite(vel_commands_[i]) ? vel_commands_[i] : 0.0;
+    double tau_ff = std::isfinite(tau_commands_[i]) ? tau_commands_[i] : 0.0;
     if (have_gravity) tau_ff += gravity_torque_[i];
     if (have_coriolis) tau_ff += coriolis_torque_[i];
     arm_params.push_back(
-        {kp_[i], kd_[i], pos_commands_[i], vel_commands_[i], tau_ff});
+        {kp_[i] * kp_scale, kd_[i], q_cmd, dq_cmd, tau_ff});
   }
   openarm_->get_arm().mit_control_all(arm_params);
+
   // Control gripper if enabled
   if (hand_ && joint_names_.size() > ARM_DOF) {
     // TODO the true mappings are unimplemented.
-    double motor_command = joint_to_motor_radians(pos_commands_[ARM_DOF]);
+    double g_cmd = pos_commands_[ARM_DOF];
+    if (!std::isfinite(g_cmd)) {
+      g_cmd = std::isfinite(hold_positions_[ARM_DOF]) ? hold_positions_[ARM_DOF]
+                                                      : pos_states_[ARM_DOF];
+    } else {
+      hold_positions_[ARM_DOF] = g_cmd;
+    }
+    double motor_command = joint_to_motor_radians(g_cmd);
     openarm_->get_gripper().mit_control_all(
-        {{gripper_kp_, gripper_kd_, motor_command, 0, 0}});
+        {{gripper_kp_ * kp_scale, gripper_kd_, motor_command, 0.0, 0.0}});
   }
-  openarm_->recv_all(1000);
-  return hardware_interface::return_type::OK;
-}
-
-void OpenArm_v10HW::return_to_zero() {
-  RCLCPP_INFO(rclcpp::get_logger("OpenArm_v10HW"),
-              "Returning to zero position...");
-
-  // Return arm to zero with MIT control
-  std::vector<openarm::damiao_motor::MITParam> arm_params;
-  for (size_t i = 0; i < ARM_DOF; ++i) {
-    arm_params.push_back({kp_[i], kd_[i], 0.0, 0.0, 0.0});
-  }
-  openarm_->get_arm().mit_control_all(arm_params);
-
-  // Return gripper to zero if enabled
-  if (hand_) {
-    openarm_->get_gripper().mit_control_all(
-        {{gripper_kp_, gripper_kd_, GRIPPER_JOINT_0_POSITION, 0.0, 0.0}});
-  }
-  std::this_thread::sleep_for(std::chrono::microseconds(1000));
-  openarm_->recv_all();
 }
 
 // Gripper mapping helper functions

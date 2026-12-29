@@ -106,6 +106,7 @@ class OpenArm_v10HW : public hardware_interface::SystemInterface {
   std::vector<double> kd_ = {2.75, 2.5, 2.0, 2.0, 0.7, 0.6, 0.5};
   double gripper_kp_ = 5.0;
   double gripper_kd_ = 0.1;
+  double startup_kp_ramp_s_ = 0.5;
 
   const double GRIPPER_JOINT_0_POSITION = 0.044;
   const double GRIPPER_JOINT_1_POSITION = 0.0;
@@ -145,9 +146,14 @@ class OpenArm_v10HW : public hardware_interface::SystemInterface {
   std::vector<double> pos_states_;
   std::vector<double> vel_states_;
   std::vector<double> tau_states_;
+  std::vector<double> hold_positions_;
+  std::chrono::steady_clock::time_point ramp_start_time_{};
+  bool activated_ = false;
 
   // Helper methods
-  void return_to_zero();
+  bool refresh_and_verify_motors(int timeout_ms);
+  void sync_states_from_motors();
+  void send_mit_commands(double kp_scale);
   bool parse_config(const hardware_interface::HardwareInfo& info);
   void generate_joint_names();
 
