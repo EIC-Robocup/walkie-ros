@@ -281,9 +281,32 @@ Then start each step in its own terminal, in this order:
 
 ## Run and command the lift { #lift-node }
 
-The lift is not controlled through ros2_control.
-`bringup/scripts/lift_homing_node.py` drives the real motor with the
-TMotorCANControl Python library.
+The AK45-10 lift motor (CAN ID 16 on `can2`) is now controlled directly inside
+`ros2_control` by the `LiftSystem` hardware block (`cubemars_hardware/CubeMarsSystemHardware`)
+and `lift_controller` (`joint_trajectory_controller/JointTrajectoryController`), launched as
+part of `real_omnibot.launch.py`.
+
+- **No separate `lift_homing.launch.py` or `bringup/.venv` is needed.** `CubeMarsSystemHardware`
+  shares `can2` cleanly with the wheel motors via SocketCAN `0x29xx` filtering without resetting
+  the bus.
+- **Homing:** Runs automatically (non-blocking) when `LiftSystem` activates, homing against the
+  upper hard stop (`0.7435 m`) using temporary origin mode (`0x00`, no NVM flash wear). You can
+  re-home at any time with:
+  ```bash
+  pixi run ros2 service call /lift/home std_srvs/srv/Trigger {}
+  ```
+- **Feedback:** Uses `position_feedback_mode:=hybrid` (multi-turn `PositionUnwrapper` with
+  automatic velocity-integration fallback if the AK45-10 firmware clamps at `±3200°`, re-anchoring
+  when back inside the rail). `joint_broad` publishes `lift_joint` directly on `/joint_states`.
+- **Mock lift:** Pass `use_fake_lift_hardware:=true` to `real_omnibot.launch.py` to run without
+  the lift motor.
+- **Legacy `/lift/cmd` & `/lift/stop`:** `lift_cmd_bridge.py` (started by `real_omnibot.launch.py`)
+  translates `/lift/cmd` (`Float64MultiArray` in cm) and `/lift/stop` (`Empty`) to
+  `lift_controller/follow_joint_trajectory` for `walkie_sdk` and `freedrive.py`.
+
+*(Legacy standalone `lift_homing.launch.py` / `lift_homing_node.py` remain in the repo for
+reference/fallback only; do not run `lift_homing.launch.py` at the same time as
+`real_omnibot.launch.py` with `use_fake_lift_hardware:=false`.)*
 
 ??? info "How the lift still appears in the robot model"
     In the `real_robot` URDF, `lift_joint` uses a

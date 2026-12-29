@@ -11,6 +11,7 @@ set(THIS_PACKAGE_INCLUDE_DEPENDS
   pluginlib
   rclcpp
   rclcpp_lifecycle
+  std_srvs
 )
 find_package(ament_cmake REQUIRED)
 foreach(Dependency IN ITEMS ${THIS_PACKAGE_INCLUDE_DEPENDS})
@@ -51,6 +52,20 @@ install(TARGETS cubemars_hardware
   LIBRARY DESTINATION lib
   RUNTIME DESTINATION bin
 )
+
+## TESTS
+if(BUILD_TESTING)
+  find_package(ament_cmake_gtest REQUIRED)
+  ament_add_gtest(test_position_estimator test/test_position_estimator.cpp)
+  target_include_directories(test_position_estimator PRIVATE
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
+  target_compile_features(test_position_estimator PUBLIC cxx_std_17)
+
+  ament_add_gtest(test_homing_state_machine test/test_homing_state_machine.cpp)
+  target_include_directories(test_homing_state_machine PRIVATE
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
+  target_compile_features(test_homing_state_machine PUBLIC cxx_std_17)
+endif()
 
 ## EXPORTS
 ament_export_targets(export_${PROJECT_NAME} HAS_LIBRARY_TARGET)

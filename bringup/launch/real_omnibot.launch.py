@@ -44,6 +44,8 @@ def generate_launch_description():
     use_arm = LaunchConfiguration("use_arm", default="true")
     use_rviz = LaunchConfiguration("use_rviz", default="true")
     use_fake_arm_hardware = LaunchConfiguration("use_fake_arm_hardware", default="false")
+    use_fake_lift_hardware = LaunchConfiguration("use_fake_lift_hardware", default="false")
+    lift_can_interface = LaunchConfiguration("lift_can_interface", default="can2")
     left_can_interface = LaunchConfiguration("left_can_interface", default="can1")
     right_can_interface = LaunchConfiguration("right_can_interface", default="can0")
     right_joint2_fixed = LaunchConfiguration("right_joint2_fixed", default="false")
@@ -69,6 +71,16 @@ def generate_launch_description():
         "use_fake_arm_hardware",
         default_value="false",
         description="Use mock hardware for the arm (false = real CAN hardware)",
+    )
+    declare_use_fake_lift_hardware = DeclareLaunchArgument(
+        "use_fake_lift_hardware",
+        default_value="false",
+        description="Use mock hardware for the lift (false = real AK45-10 CAN hardware via ros2_control)",
+    )
+    declare_lift_can_interface = DeclareLaunchArgument(
+        "lift_can_interface",
+        default_value="can2",
+        description="CAN interface for the AK45-10 lift motor",
     )
     declare_left_can_interface = DeclareLaunchArgument(
         "left_can_interface", default_value="can1", description="CAN interface for the left arm"
@@ -115,6 +127,10 @@ def generate_launch_description():
             use_arm,
             " use_fake_arm_hardware:=",
             use_fake_arm_hardware,
+            " use_fake_lift_hardware:=",
+            use_fake_lift_hardware,
+            " lift_can_interface:=",
+            lift_can_interface,
             " left_can_interface:=",
             left_can_interface,
             " right_can_interface:=",
@@ -155,6 +171,8 @@ def generate_launch_description():
             "use_zed": use_zed,
             "use_arm": use_arm,
             "use_fake_arm_hardware": use_fake_arm_hardware,
+            "use_fake_lift_hardware": use_fake_lift_hardware,
+            "lift_can_interface": lift_can_interface,
             "left_can_interface": left_can_interface,
             "right_can_interface": right_can_interface,
             "right_joint2_fixed": right_joint2_fixed,
@@ -382,10 +400,27 @@ def generate_launch_description():
         )
     )
 
-    # lift_controller (JointTrajectoryController) is intentionally NOT spawned.
-    # The lift_homing_node owns the FollowJointTrajectory action server at
-    # lift_controller/follow_joint_trajectory directly, so MoveIt connects to
-    # the real motor without the JTC mock-components bridge.
+    lift_controller_spawner = Node(
+        package="controller_manager",
+        executable="spawner",
+        arguments=["lift_controller", "--switch-timeout", "30.0"],
+    )
+
+    delayed_lift_controller_spawner = RegisterEventHandler(
+        event_handler=OnProcessStart(
+            target_action=controller_manager_spawner,
+            on_start=[lift_controller_spawner],
+        )
+    )
+
+    # Compatibility bridge: forwards legacy /lift/cmd (cm) and /lift/stop topics
+    # to lift_controller/follow_joint_trajectory (no CAN access, no venv needed).
+    lift_cmd_bridge = Node(
+        package="robot_bringup",
+        executable="lift_cmd_bridge.py",
+        name="lift_cmd_bridge",
+        output="screen",
+    )
 
     current_pose_publisher = Node(
         package="robot_navigation",
@@ -676,17 +711,8 @@ def generate_launch_description():
             condition=IfCondition(use_rviz),
         )
 
-    # Relay lift_homing_node's SW-trajectory joint state into /joint_states so
-    # robot_state_publisher (and RViz) reflect real lift motion.
-    # joint_broad is configured to exclude lift_joint (real_controllers.yaml)
-    # so there is no duplicate/conflicting publisher on that joint.
-    lift_joint_state_relay = Node(
-        package='topic_tools',
-        executable='relay',
-        name='lift_joint_state_relay',
-        arguments=['lift/joint_states', '/joint_states'],
-        output='screen',
-    )
+    # lift_joint is now published directly by joint_broad from ros2_control
+    # (CubeMarsSystemHardware LiftSystem), so no topic_tools/relay is needed.
 
     walkie_tf_server = Node(
         package='walkie_tf',
@@ -725,6 +751,8 @@ def generate_launch_description():
     ld.add_action(declare_use_rviz)
     ld.add_action(declare_use_arm)
     ld.add_action(declare_use_fake_arm_hardware)
+    ld.add_action(declare_use_fake_lift_hardware)
+    ld.add_action(declare_lift_can_interface)
     ld.add_action(declare_left_can_interface)
     ld.add_action(declare_right_can_interface)
     ld.add_action(declare_right_joint2_fixed)
@@ -740,7 +768,8 @@ def generate_launch_description():
     ld.add_action(delayed_arm_trajectory_spawner)
     ld.add_action(delayed_arm_gripper_spawner)
     ld.add_action(delayed_arm_home)
-    # delayed_lift_controller_spawner removed — see comment above
+    ld.add_action(delayed_lift_controller_spawner)
+    ld.add_action(lift_cmd_bridge)
     ld.add_action(dual_lidar_launch)
     ld.add_action(delayed_servo_controller_spawner)
     ld.add_action(delayed_head_servo_init)
@@ -757,7 +786,6 @@ def generate_launch_description():
     ld.add_action(rosbridge_launch)
     # ld.add_action(foxgloveBridge_cmd)
     ld.add_action(rviz2)
-    ld.add_action(lift_joint_state_relay)
     ld.add_action(walkie_tf_server)
     ld.add_action(cloud_to_map)
     ld.add_action(ob_pose_service)
