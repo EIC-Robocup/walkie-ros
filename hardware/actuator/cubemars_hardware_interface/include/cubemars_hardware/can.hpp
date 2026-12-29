@@ -1,9 +1,9 @@
 #ifndef CUBEMARS_HARDWARE__CAN_HPP_
 #define CUBEMARS_HARDWARE__CAN_HPP_
 
+#include <cstdint>
 #include <string>
 #include <vector>
- #include <cstdint>
 #include <linux/can.h>
 
 namespace cubemars_hardware
@@ -18,8 +18,8 @@ public:
   /**
    * @brief Connect to CAN bus
    * @param can_itf CAN interface name
-   * @param can_ids CAN IDs of interest
-   * @param can_mask CAN IDs mask
+   * @param can_ids CAN IDs of interest (extended 29-bit IDs without CAN_EFF_FLAG)
+   * @param can_mask CAN IDs mask (without CAN_EFF_FLAG)
    * @return true on success
    */
   bool connect(std::string can_itf, const std::vector<canid_t> & can_ids, canid_t can_mask);
@@ -41,7 +41,7 @@ public:
 
   /**
    * @brief Read message from CAN bus without blocking
-   * @param id CAN extended identifier
+   * @param id CAN extended identifier (masked with can_mask)
    * @param data Data to be received
    * @param len Received number of bytes of data (0-8)
    * @return true on success
@@ -49,16 +49,10 @@ public:
   bool read_nonblocking(std::uint32_t & id, std::uint8_t data[], std::uint8_t & len);
 
 private:
-  /**
-   * @brief SocketCAN socket number
-   */
-  int socket_;
-
-  /**
-   * @brief CAN IDs mask
-   */
-  std::uint32_t can_mask_;
+  int socket_{-1};
+  std::uint32_t can_mask_{0};
 };
-}
+
+}  // namespace cubemars_hardware
 
 #endif  // CUBEMARS_HARDWARE__CAN_HPP_
