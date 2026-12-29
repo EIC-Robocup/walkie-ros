@@ -42,6 +42,7 @@ def generate_launch_description():
     use_zed = LaunchConfiguration("use_zed", default="true")
     use_unitree_lidar = LaunchConfiguration("use_unitree_lidar", default="true")
     use_arm = LaunchConfiguration("use_arm", default="true")
+    auto_home_arms = LaunchConfiguration("auto_home_arms", default="true")
     use_rviz = LaunchConfiguration("use_rviz", default="true")
     use_fake_arm_hardware = LaunchConfiguration("use_fake_arm_hardware", default="false")
     use_fake_lift_hardware = LaunchConfiguration("use_fake_lift_hardware", default="false")
@@ -61,6 +62,11 @@ def generate_launch_description():
     )
     declare_use_arm = DeclareLaunchArgument(
         "use_arm", default_value="true", description="Whether to bring up the OpenArm"
+    )
+    declare_auto_home_arms = DeclareLaunchArgument(
+        "auto_home_arms",
+        default_value="true",
+        description="Smoothly move OpenArm joints to home pose after controllers activate",
     )
     declare_use_rviz = DeclareLaunchArgument(
         "use_rviz",
@@ -339,64 +345,42 @@ def generate_launch_description():
         )
     )
 
-    # Startup pose: drive each arm to a home configuration instead of all-zeros.
+    # Startup pose: smoothly drive each arm to its SRDF home configuration via
+    # FollowJointTrajectory once the trajectory controllers are active.
+    # OpenArm_v10HW holds the measured resting position on enable (no jump to 0),
+    # and openarm_startup_home ramps from that pose with zero start/end velocity
+    # and acceleration, scaling duration safely with joint displacement.
     # Left:  joint1 = +15 deg, joint4 = +15 deg, rest 0   (0.2618 rad)
     # Right: joint1 = -15 deg, joint4 = +15 deg, rest 0
-    # Sent once the trajectory controllers are active; time_from_start ramps the
-    # motion (use a longer time for the first power-on if joints start far away).
-    arm_home_left = ExecuteProcess(
-        cmd=[
-            'ros2', 'topic', 'pub', '--times', '1',
-            '/left_joint_trajectory_controller/joint_trajectory',
-            'trajectory_msgs/msg/JointTrajectory',
-            '{joint_names: [openarm_left_joint1, openarm_left_joint2, openarm_left_joint3, '
-            'openarm_left_joint4, openarm_left_joint5, openarm_left_joint6, openarm_left_joint7], '
-            'points: [{positions: [0.2618, 0.0, 0.0, 0.2618, 0.0, 0.0, 0.0], '
-            'time_from_start: {sec: 5, nanosec: 0}}]}',
-        ],
-        output='screen',
-        condition=IfCondition(use_arm),
-    )
-    # right_joint_trajectory_controller drops openarm_right_joint2 once it's a
-    # fixed URDF joint (see controllers_config_selected above), so the home-pose
-    # command's joint list must match whichever controller config is active.
-    arm_home_right_condition = IfCondition(PythonExpression(
-        ["'", use_arm, "' == 'true' and '", right_joint2_fixed, "' != 'true'"]
+    arm_home_condition = IfCondition(PythonExpression(
+        ["'", use_arm, "' == 'true' and '", auto_home_arms, "' == 'true'"]
     ))
-    arm_home_right = ExecuteProcess(
-        cmd=[
-            'ros2', 'topic', 'pub', '--times', '1',
-            '/right_joint_trajectory_controller/joint_trajectory',
-            'trajectory_msgs/msg/JointTrajectory',
-            '{joint_names: [openarm_right_joint1, openarm_right_joint2, openarm_right_joint3, '
-            'openarm_right_joint4, openarm_right_joint5, openarm_right_joint6, openarm_right_joint7], '
-            'points: [{positions: [-0.2618, 0.0, 0.0, 0.2618, 0.0, 0.0, 0.0], '
-            'time_from_start: {sec: 5, nanosec: 0}}]}',
+    openarm_startup_home_node = Node(
+        package="robot_bringup",
+        executable="openarm_startup_home.py",
+        name="openarm_startup_home",
+        output="screen",
+        parameters=[
+            {"arms": ["left", "right"]},
+            {"right_joint2_fixed": ParameterValue(right_joint2_fixed, value_type=bool)},
+            {"left_target": [0.2618, 0.0, 0.0, 0.2618, 0.0, 0.0, 0.0]},
+            {"right_target": [-0.2618, 0.0, 0.0, 0.2618, 0.0, 0.0, 0.0]},
+            {"max_speed_rad_s": 0.3},
+            {"min_duration_s": 4.4},
+            {"fixed_duration_s": 4.4},
+            {"settle_delay_s": 0.6},
+            {"close_grippers": True},
+            {"gripper_target": 0.0},
+            {"gripper_max_speed_m_s": 0.03},
+            {"gripper_min_duration_s": 1.0},
         ],
-        output='screen',
-        condition=arm_home_right_condition,
-    )
-    arm_home_right_joint2_fixed_condition = IfCondition(PythonExpression(
-        ["'", use_arm, "' == 'true' and '", right_joint2_fixed, "' == 'true'"]
-    ))
-    arm_home_right_joint2_fixed = ExecuteProcess(
-        cmd=[
-            'ros2', 'topic', 'pub', '--times', '1',
-            '/right_joint_trajectory_controller/joint_trajectory',
-            'trajectory_msgs/msg/JointTrajectory',
-            '{joint_names: [openarm_right_joint1, openarm_right_joint3, '
-            'openarm_right_joint4, openarm_right_joint5, openarm_right_joint6, openarm_right_joint7], '
-            'points: [{positions: [-0.2618, 0.0, 0.2618, 0.0, 0.0, 0.0], '
-            'time_from_start: {sec: 5, nanosec: 0}}]}',
-        ],
-        output='screen',
-        condition=arm_home_right_joint2_fixed_condition,
+        condition=arm_home_condition,
     )
 
     delayed_arm_home = RegisterEventHandler(
         event_handler=OnProcessExit(
             target_action=arm_trajectory_spawner,
-            on_exit=[arm_home_left, arm_home_right, arm_home_right_joint2_fixed],
+            on_exit=[openarm_startup_home_node],
         )
     )
 
@@ -770,6 +754,7 @@ def generate_launch_description():
     ld.add_action(declare_use_zed_watchdog)
     ld.add_action(declare_use_rviz)
     ld.add_action(declare_use_arm)
+    ld.add_action(declare_auto_home_arms)
     ld.add_action(declare_use_fake_arm_hardware)
     ld.add_action(declare_use_fake_lift_hardware)
     ld.add_action(declare_lift_can_interface)
