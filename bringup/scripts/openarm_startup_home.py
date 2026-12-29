@@ -77,7 +77,7 @@ class OpenArmStartupHome(Node):
         js_topic = str(self.get_parameter('joint_states_topic').value)
 
         self._arm_configs = {}
-        self._clients = {}
+        self._action_clients = {}
         for arm in self.arms:
             if arm not in ('left', 'right'):
                 raise ValueError(f'Unsupported arm name: {arm!r} (expected left or right)')
@@ -91,7 +91,7 @@ class OpenArmStartupHome(Node):
                 target = [raw_target[0]] + raw_target[2:]
             action_name = f'/{arm}_joint_trajectory_controller/follow_joint_trajectory'
             self._arm_configs[arm] = (joint_names, target, action_name)
-            self._clients[arm] = ActionClient(self, FollowJointTrajectory, action_name)
+            self._action_clients[arm] = ActionClient(self, FollowJointTrajectory, action_name)
 
         self._joint_positions = {}
         self._js_sub = self.create_subscription(JointState, js_topic, self._js_cb, 10)
@@ -125,7 +125,7 @@ class OpenArmStartupHome(Node):
         # 1. Wait for every arm's FollowJointTrajectory action server.
         for arm, (_, _, action_name) in self._arm_configs.items():
             self.get_logger().info(f'Waiting for {action_name}...')
-            if not self._clients[arm].wait_for_server(timeout_sec=self.server_timeout_s):
+            if not self._action_clients[arm].wait_for_server(timeout_sec=self.server_timeout_s):
                 self.get_logger().error(
                     f'Timed out waiting for {action_name} after {self.server_timeout_s:.1f}s'
                 )
@@ -190,7 +190,7 @@ class OpenArmStartupHome(Node):
                 f'Sending smooth home trajectory to {action_name}: '
                 f'max_delta={math.degrees(max_delta):.1f} deg, duration={duration_s:.2f}s'
             )
-            pending[arm] = self._clients[arm].send_goal_async(goal)
+            pending[arm] = self._action_clients[arm].send_goal_async(goal)
 
         if not pending:
             return 0
