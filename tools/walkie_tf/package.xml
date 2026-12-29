@@ -9,6 +9,9 @@
 
   <depend>rclpy</depend>
   <depend>tf2_ros</depend>
+  <depend>sensor_msgs</depend>
+  <depend>geometry_msgs</depend>
+  <depend>std_msgs</depend>
   <depend>walkie_tf_interfaces</depend>
 
   <test_depend>ament_copyright</test_depend>

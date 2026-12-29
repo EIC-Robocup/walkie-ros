@@ -484,6 +484,7 @@ pixi run ros2 launch robot_bringup real_omnibot.launch.py use_zed:=false use_rvi
     | Unitree driver and self filter, output `/unilidar/cloud/filtered` | `unitree_lidar_ros2`, `robot_self_filter` | `use_unitree_lidar` |
     | RealSense `bottom` camera and self filter | `realsense2_camera`, `robot_self_filter` | always |
     | ZED `zed_head` camera, directly or under the watchdog | `zed_wrapper`, `robot_bringup` | `use_zed` |
+    | Head IMU corrector, commands the ZED IMU pitch to `head_servo_controller` (mock head joint only) | `walkie_tf` | `use_zed` |
     | ZED self filter, `cloud_to_map`, `ob_pose_service_cpp` | `robot_self_filter`, `walkie_perception` | `use_zed` |
     | Relay `lift/joint_states` to `/joint_states` | `topic_tools` | always |
     | Current pose publisher (`current_pose`, `map` to `base_footprint`) | `robot_navigation` | always |
@@ -609,7 +610,7 @@ Run the [bringup steps](#bringup-order) by hand instead.
 | Base | 4 CubeMars motors with omni wheels | `can2`, CAN 1 Mbit/s | `cubemars_hardware` (ros2_control) |
 | Lift | TMotor AK45-10, CAN ID 16 | `can2`, shared with the base | `lift_homing_node.py` (outside ros2_control) |
 | Arms | Bimanual OpenArm with Damiao motors | `can0` right arm, `can1` left arm, CAN FD | `openarm_hardware` (ros2_control) |
-| Head | Dynamixel servo, ID 2 | `/dev/ttyDynamixel`, 57600 baud | `dynamixel_hardware_interface` (ros2_control) |
+| Head | Dynamixel servo, ID 2 | `/dev/ttyDynamixel`, 57600 baud | Mock hardware (`mock_components/GenericSystem`); the servo is not driven, `head_imu_corrector` sets the joint angle from the ZED IMU |
 | Front 2D lidar | Hokuyo URG | Ethernet, `10.0.0.101` | `urg_node2` |
 | Back 2D lidar | Lakibeam | Ethernet, `10.0.0.102` | `lakibeam1` |
 | 3D lidar | Unitree 4D L2 | Ethernet (UDP), `10.0.0.103` | `unitree_lidar_ros2` |
