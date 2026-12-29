@@ -18,3 +18,7 @@ twist_mux:
         topic: cmd_vel_key
         timeout: 0.5
         priority: 100
+      stop:                     # zero velocity while the joystick stop button blocks the base (freedrive.py --joy)
+        topic: cmd_vel_stop
+        timeout: 0.5
+        priority: 255

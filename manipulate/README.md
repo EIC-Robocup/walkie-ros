@@ -8,6 +8,9 @@ This package contains the commander node for controlling the left arm. It likely
 ### [left_arm_moveit_config](./left_arm_moveit_config)
 This package contains the MoveIt 2 configuration files for the left arm. This includes the SRDF, kinematics configuration, joint limits, and launch files for bringing up the MoveIt planning pipeline.
 
+### [freedrive](./freedrive)
+Package `walkie_freedrive`: a ros2_control controller and the script `freedrive.py` to guide the real OpenArms by hand. See [freedrive/README.md](./freedrive/README.md).
+
 ### [monopi](./monopi)
 MonoPi: the MoveIt planning pipeline `MonoPi` (GPU trajectory optimizer with OMPL fallback, package `walkie_hybrid_planner`) and its goal IK (package `walkie_ik`). The bimanual commander uses both with `use_monopi:=true`.
 

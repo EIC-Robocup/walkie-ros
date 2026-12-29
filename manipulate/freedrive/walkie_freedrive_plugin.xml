@@ -1,0 +1,12 @@
+<library path="walkie_freedrive_controller">
+  <class name="walkie_freedrive/FreedriveController" type="walkie_freedrive::FreedriveController"
+         base_class_type="controller_interface::ControllerInterface">
+    <description>Freedrive for one OpenArm: gravity-compensated, damped, with friction compensation,
+      idle hold and soft joint-limit walls. Needs OpenArm_v10HW's kp/kd command interfaces.</description>
+  </class>
+  <class name="walkie_freedrive/GripperFreedriveController" type="walkie_freedrive::GripperFreedriveController"
+         base_class_type="controller_interface::ControllerInterface">
+    <description>Freedrive for one OpenArm gripper: the fingers stay where they are put, a held object stays
+      squeezed, and the hand opens only above a set force. Needs kp/kd on the finger joint.</description>
+  </class>
+</library>

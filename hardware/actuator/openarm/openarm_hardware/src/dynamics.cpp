@@ -40,6 +40,31 @@ bool Dynamics::BuildSolver() {
         return false;
     }
 
+    if (lump_subtree_ && kdl_chain.getNrOfSegments() > 0) {
+        // KDL::ChainDynParam only sees the chain: add what hangs below end_link.
+        KDL::RigidBodyInertia extra = KDL::RigidBodyInertia::Zero();
+        std::vector<std::pair<KDL::SegmentMap::const_iterator, KDL::Frame>> stack;
+        auto end = kdl_tree.getSegment(end_link);
+        for (const auto &child : GetTreeElementChildren(end->second)) {
+            stack.emplace_back(child, KDL::Frame::Identity());
+        }
+        while (!stack.empty()) {
+            auto [it, parent_to_end] = stack.back();
+            stack.pop_back();
+            const KDL::Segment &seg = GetTreeElementSegment(it->second);
+            const KDL::Frame end_T_seg = parent_to_end * seg.pose(0.0);
+            extra = extra + end_T_seg * seg.getInertia();
+            for (const auto &child : GetTreeElementChildren(it->second)) {
+                stack.emplace_back(child, end_T_seg);
+            }
+        }
+        KDL::Segment &last = kdl_chain.segments.back();
+        last = KDL::Segment(last.getName(), last.getJoint(), last.getFrameToTip(),
+                            last.getInertia() + extra);
+        std::cout << "[Dynamics] added " << extra.getMass()
+                  << " kg below " << end_link << " to the chain" << std::endl;
+    }
+
     std::cout << "[Dynamics] kdl_chain.getNrOfJoints() = " << kdl_chain.getNrOfJoints()
               << std::endl;
 

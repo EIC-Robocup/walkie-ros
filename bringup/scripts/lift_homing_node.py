@@ -7,10 +7,10 @@ Integrates the homing sequence from demo_ak45_10_speed_until_current_diff.py.
 import rclpy
 import rclpy.duration
 from rclpy.node import Node
-from rclpy.action import ActionServer
+from rclpy.action import ActionServer, CancelResponse
 from rclpy.executors import MultiThreadedExecutor
 from sensor_msgs.msg import JointState
-from std_msgs.msg import Float64MultiArray
+from std_msgs.msg import Empty, Float64MultiArray
 from control_msgs.msg import JointTrajectoryControllerState
 from control_msgs.action import FollowJointTrajectory
 import threading
@@ -93,6 +93,8 @@ class TMotorBridgeNode(Node):
             Float64MultiArray, self.topic_lift_ctrl_cmds, 10
         )
         self.cmd_sub = self.create_subscription(Float64MultiArray, self.topic_pos_cmds, self.cmd_callback, 10)
+        self._stops = 0  # lift/stop messages; a running action goal ends when it changes
+        self.stop_sub = self.create_subscription(Empty, 'lift/stop', self.stop_lift, 10)
 
         # FollowJointTrajectory action server — MoveIt sends goals here directly.
         # Runs in a background thread (MultiThreadedExecutor required in main()).
@@ -101,6 +103,7 @@ class TMotorBridgeNode(Node):
             FollowJointTrajectory,
             'lift_controller/follow_joint_trajectory',
             self._jtc_execute_cb,
+            cancel_callback=lambda _goal: CancelResponse.ACCEPT,
         )
 
         # ---- Motor Initialization ----
@@ -207,6 +210,7 @@ class TMotorBridgeNode(Node):
         baseline = None
         baseline_samples = []
         homed = False
+        last_moving = t_start
 
         while True:
             self.dev.update()
@@ -218,7 +222,18 @@ class TMotorBridgeNode(Node):
             if abs_i_q > self.abs_cap_A:
                 self.get_logger().error(f"Homing failed: Absolute current cap hit ({abs_i_q:.2f}A)")
                 break
+            # Without commands (jammed CAN adapter) or power the motor stops or never answers: give up
+            # instead of waiting forever. At the hard stop the current rises long before this.
+            if abs(self.dev._motor_state.velocity) > 500.0:   # ERPM
+                last_moving = time.time()
+            elif time.time() - last_moving > 1.5:
+                self.get_logger().error(
+                    "Homing failed: the motor is not moving. No motor data, no motor power, or the CAN "
+                    "adapter does not send. Check them, then start the lift again."
+                )
+                break
             if t_elapsed < SETTLE_TIME_S:
+                time.sleep(0.002)   # every update() sends a command: without a pause the CAN adapter jams
                 continue
             elif t_elapsed < SETTLE_TIME_S + BASELINE_WINDOW_S:
                 baseline_samples.append(abs_i_q)
@@ -308,6 +323,17 @@ class TMotorBridgeNode(Node):
         self.get_logger().info(
             f"cmd → {pos_cm:.2f}cm @ {vel_cms:.3f}cm/s, acc {acc_cms2:.3f}cm/s² (SW traj)"
         )
+
+    def stop_lift(self, _msg=None):
+        """Brake to a standstill at the maximum acceleration and drop the target (topic lift/stop)."""
+        self._stops += 1
+        if not self.traj_active:
+            return
+        v, a = self.traj_current_vel_ms, self.max_acc_cms2 * 0.01
+        target = self.traj_current_pos_m + math.copysign(v * v / (2.0 * a), v)
+        self.traj_max_acc_ms2 = a
+        self.traj_target_m = max(self.lift_min_cm * 0.01, min(self.lift_max_cm * 0.01, target))
+        self.get_logger().warn(f"lift stopped at {self.traj_target_m * 100:.1f} cm")
 
     def jtc_state_callback(self, msg: JointTrajectoryControllerState):
         """Bridge MoveIt → real motor via lift_controller/state reference position.
@@ -490,6 +516,7 @@ class TMotorBridgeNode(Node):
             self.lift_min_cm * 0.01,
             min(self.lift_max_cm * 0.01, float(trajectory.points[-1].positions[idx])),
         )
+        stops = self._stops
         self.traj_target_m = final_pos_m
         self.traj_max_vel_ms = min(self.max_vel_cms, self.hw_max_vel_cms) * 0.01
         self.traj_max_acc_ms2 = self.max_acc_cms2 * 0.01
@@ -501,7 +528,12 @@ class TMotorBridgeNode(Node):
         t0 = time.time()
         while time.time() - t0 < TIMEOUT_S:
             if goal_handle.is_cancel_requested:
+                if self.traj_target_m == final_pos_m:   # else already stopped, or a newer target
+                    self.stop_lift()
                 goal_handle.canceled()
+                return FollowJointTrajectory.Result()
+            if self._stops != stops:
+                goal_handle.abort()
                 return FollowJointTrajectory.Result()
             if (abs(self.traj_current_pos_m - final_pos_m) < POSITION_TOLERANCE_M
                     and not self.traj_active):

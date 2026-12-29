@@ -82,6 +82,7 @@ nav:
       - Chula Pat14 Room Simulation: guides/simulation-chula-pat14.md
       - Navigation: guides/navigation.md
       - Manipulation: guides/manipulation.md
+      - Freedrive: guides/freedrive.md
       - Perception: guides/perception.md
       - Real Robot: guides/real-robot.md
       - Tests: guides/testing.md

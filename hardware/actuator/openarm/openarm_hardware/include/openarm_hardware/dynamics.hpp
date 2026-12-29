@@ -56,6 +56,7 @@ private:
     double gravity_x_ = 0.0;
     double gravity_y_ = 0.0;
     double gravity_z_ = -9.81;
+    bool lump_subtree_ = false;
 
     bool BuildSolver();
 
@@ -65,6 +66,10 @@ public:
 
     // Set the gravity vector (in chain root frame). Must be called before Init().
     void SetGravity(double gx, double gy, double gz);
+
+    // Add the inertia of every segment below end_link (e.g. hand and fingers, at
+    // joint position 0) to the chain's last segment. Must be called before Init().
+    void SetLumpSubtree(bool lump) { lump_subtree_ = lump; }
 
     // Number of joints in the configured chain (valid after a successful init).
     size_t GetNrOfJoints() const { return kdl_chain.getNrOfJoints(); }

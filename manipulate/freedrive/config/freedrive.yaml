@@ -1,0 +1,87 @@
+# Freedrive controllers, loaded by scripts/freedrive.py (spawner --param-file). The MuJoCo
+# simulation (simulation/freedrive_mujoco) reads the same values, so tune there first.
+# Per-joint lists are by joint number 1..7 (a fixed joint is skipped, not removed from the list).
+# The friction values are guesses, not identified on the robot: start with friction_alpha low.
+
+left_freedrive_controller:
+  ros__parameters:
+    type: walkie_freedrive/FreedriveController
+    joints: [openarm_left_joint1, openarm_left_joint2, openarm_left_joint3, openarm_left_joint4,
+             openarm_left_joint5, openarm_left_joint6, openarm_left_joint7]
+    heartbeat_timeout: 1.0        # s without ~/heartbeat while freedrive is on -> hold (0 = off)
+    reject_silent_motors: true    # refuse while a joint reads exactly 0.0 (motor never answered)
+    state_publish_rate: 10.0
+    ramp_time: 0.5
+    kd_free: [0.8, 0.8, 0.5, 0.5, 0.15, 0.15, 0.15]
+    friction_alpha: 0.3
+    friction_eps: 0.05
+    friction_coulomb: [0.4, 0.4, 0.6, 0.6, 0.12, 0.12, 0.12]
+    friction_viscous: [0.05, 0.05, 0.08, 0.08, 0.02, 0.02, 0.02]
+    hold_enabled: true
+    hold_kp_frac: 0.10
+    hold_v_idle: 0.05
+    hold_t_idle: 0.3
+    hold_release_delta: 0.08
+    hold_v_release: 0.25
+    hold_ramp: 0.2
+    wall_margin: 0.10
+    wall_k_frac: 0.25
+    # An object in the gripper: freedrive.py weighs it before it starts and sets payload_mass (kg).
+    payload_link: openarm_left_hand
+    payload_xyz: [0.0, 0.0, 0.04]  # its centre of mass: between the fingers, 40 mm from the hand
+    payload_scale: 1.67   # real mass / weighed mass: it read about 40 % low on the robot
+    payload_max: 2.0
+
+right_freedrive_controller:
+  ros__parameters:
+    type: walkie_freedrive/FreedriveController
+    joints: [openarm_right_joint1, openarm_right_joint2, openarm_right_joint3, openarm_right_joint4,
+             openarm_right_joint5, openarm_right_joint6, openarm_right_joint7]
+    heartbeat_timeout: 1.0
+    reject_silent_motors: true
+    state_publish_rate: 10.0
+    ramp_time: 0.5
+    kd_free: [0.8, 0.8, 0.5, 0.5, 0.15, 0.15, 0.15]
+    friction_alpha: 0.3
+    friction_eps: 0.05
+    friction_coulomb: [0.4, 0.4, 0.6, 0.6, 0.12, 0.12, 0.12]
+    friction_viscous: [0.05, 0.05, 0.08, 0.08, 0.02, 0.02, 0.02]
+    hold_enabled: true
+    hold_kp_frac: 0.10
+    hold_v_idle: 0.05
+    hold_t_idle: 0.3
+    hold_release_delta: 0.08
+    hold_v_release: 0.25
+    hold_ramp: 0.2
+    wall_margin: 0.10
+    wall_k_frac: 0.25
+    payload_link: openarm_right_hand
+    payload_xyz: [0.0, 0.0, 0.04]
+    payload_scale: 1.5
+    payload_max: 2.0
+
+left_gripper_freedrive_controller:
+  ros__parameters:
+    type: walkie_freedrive/GripperFreedriveController
+    joint: openarm_left_finger_joint1
+    # Torques in N.m at the gripper motor (1 N.m is about 24 N shared by the two fingers), travel in rad
+    # (0.0238 rad = 1 mm per finger). Change them live with ros2 param set.
+    move_torque: 0.5        # push by hand to move the fingers
+    move_kd: 0.3
+    grip_scale: 1.0         # squeeze = grip_scale * torque the gripper used when freedrive started
+    grip_torque: 0.8        # squeeze for an object you close the fingers onto by hand
+    grip_torque_max: 3.0
+    break_ratio: 1.8        # opens above break_ratio * squeeze
+    release_travel: 0.0715  # opened this far against the squeeze -> let go
+
+right_gripper_freedrive_controller:
+  ros__parameters:
+    type: walkie_freedrive/GripperFreedriveController
+    joint: openarm_right_finger_joint1
+    move_torque: 0.5
+    move_kd: 0.3
+    grip_scale: 1.0
+    grip_torque: 0.8
+    grip_torque_max: 3.0
+    break_ratio: 1.8
+    release_travel: 0.0715

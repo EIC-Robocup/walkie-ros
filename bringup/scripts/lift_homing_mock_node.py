@@ -4,10 +4,12 @@ Mock lift homing node — same ROS 2 interface as lift_homing_node.py but
 does not touch the CAN bus. Useful for simulation and development without hardware.
 """
 
+import math
+
 import rclpy
 from rclpy.node import Node
 from sensor_msgs.msg import JointState
-from std_msgs.msg import Float64MultiArray
+from std_msgs.msg import Empty, Float64MultiArray
 
 
 class TMotorBridgeMockNode(Node):
@@ -43,6 +45,8 @@ class TMotorBridgeMockNode(Node):
         self.cmd_sub = self.create_subscription(
             Float64MultiArray, topic_pc, self.cmd_callback, 10
         )
+        self._stops = 0
+        self.stop_sub = self.create_subscription(Empty, 'lift/stop', self.stop_lift, 10)
 
         self.state = 'IDLE'
         self.traj_target_m = self.lift_top_m
@@ -91,6 +95,17 @@ class TMotorBridgeMockNode(Node):
         self.traj_max_acc_ms2 = acc_cms2 * 0.01
         self.traj_active = True
         self.get_logger().info(f'[MOCK] cmd → {pos_cm:.2f}cm @ {vel_cms:.3f}cm/s')
+
+    def stop_lift(self, _msg=None):
+        """Brake to a standstill at the maximum acceleration and drop the target (topic lift/stop)."""
+        self._stops += 1
+        if not self.traj_active:
+            return
+        v, a = self.traj_current_vel_ms, self.max_acc_cms2 * 0.01
+        target = self.traj_current_pos_m + math.copysign(v * v / (2.0 * a), v)
+        self.traj_max_acc_ms2 = a
+        self.traj_target_m = max(self.lift_min_cm * 0.01, min(self.lift_max_cm * 0.01, target))
+        self.get_logger().warn(f"lift stopped at {self.traj_target_m * 100:.1f} cm")
 
     def _advance_trajectory(self, dt):
         if not self.traj_active:

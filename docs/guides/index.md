@@ -13,6 +13,7 @@ workspace is built.
 | [Chula Pat14 Room Simulation](simulation-chula-pat14.md) | The captured living room and kitchen with AMCL and Nav2: variants, spawns, and Blender export |
 | [Navigation](navigation.md) | Nav2, localization, mapping, and the lidar pipeline |
 | [Manipulation](manipulation.md) | MoveIt and the commander for the bimanual OpenArm and the lift |
+| [Freedrive](freedrive.md) | Guide the OpenArms by hand on the real robot, and the MuJoCo freedrive simulator |
 | [Perception](perception.md) | Object detection, 3D poses, and grasp poses |
 | [Real Robot](real-robot.md) | Device setup, lift homing, and bringup on the physical robot |
 | [Tests](testing.md) | Running the test suites and what they check |
