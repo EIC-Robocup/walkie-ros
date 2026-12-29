@@ -56,6 +56,7 @@ class OpenArmStartupHome(Node):
         self.declare_parameter('right_target', DEFAULT_HOME_TARGETS['right'])
         self.declare_parameter('max_speed_rad_s', 0.3)
         self.declare_parameter('min_duration_s', 5.0)
+        self.declare_parameter('fixed_duration_s', 0.0)
         self.declare_parameter('settle_delay_s', 0.6)
         self.declare_parameter('server_timeout_s', 30.0)
         self.declare_parameter('joint_states_timeout_s', 30.0)
@@ -72,6 +73,7 @@ class OpenArmStartupHome(Node):
         self.right_joint2_fixed = bool(self.get_parameter('right_joint2_fixed').value)
         self.max_speed_rad_s = max(0.01, float(self.get_parameter('max_speed_rad_s').value))
         self.min_duration_s = max(0.5, float(self.get_parameter('min_duration_s').value))
+        self.fixed_duration_s = max(0.0, float(self.get_parameter('fixed_duration_s').value))
         self.settle_delay_s = max(0.0, float(self.get_parameter('settle_delay_s').value))
         self.server_timeout_s = max(1.0, float(self.get_parameter('server_timeout_s').value))
         self.js_timeout_s = max(1.0, float(self.get_parameter('joint_states_timeout_s').value))
@@ -267,10 +269,7 @@ class OpenArmStartupHome(Node):
                 self.settle_delay_s + 1.0,
             )
 
-        # 4. Smoothly close grippers while arms hold, or ramp arms to home.
-        exit_code = self._smooth_close_grippers()
-
-        # 5. Dispatch smooth home trajectories to all arms concurrently.
+        # 4. Dispatch smooth home trajectories to both arms concurrently.
         pending = {}
         max_duration_s = 0.0
         for arm, (joint_names, target, action_name) in self._arm_configs.items():
@@ -282,10 +281,13 @@ class OpenArmStartupHome(Node):
                 )
                 continue
 
-            duration_s = max(
-                self.min_duration_s,
-                QUINTIC_PEAK_VEL_FACTOR * max_delta / self.max_speed_rad_s,
-            )
+            if self.fixed_duration_s > 0.0:
+                duration_s = self.fixed_duration_s
+            else:
+                duration_s = max(
+                    self.min_duration_s,
+                    QUINTIC_PEAK_VEL_FACTOR * max_delta / self.max_speed_rad_s,
+                )
             max_duration_s = max(max_duration_s, duration_s)
 
             goal = FollowJointTrajectory.Goal()
@@ -303,10 +305,8 @@ class OpenArmStartupHome(Node):
             )
             pending[arm] = self._action_clients[arm].send_goal_async(goal)
 
-        if not pending:
-            return exit_code
-
-        # 6. Wait for goal acceptance.
+        # 5. Wait for arm goal acceptance so trajectories start moving right away.
+        exit_code = 0
         result_futures = {}
         for arm, send_future in pending.items():
             if not self._wait_for_future(send_future, 10.0):
@@ -320,7 +320,14 @@ class OpenArmStartupHome(Node):
                 continue
             result_futures[arm] = goal_handle.get_result_async()
 
-        # 6. Wait for trajectory execution to finish.
+        # 6. Smoothly close grippers in parallel while the arms travel home.
+        if self._smooth_close_grippers() != 0:
+            exit_code = 1
+
+        if not result_futures:
+            return exit_code
+
+        # 7. Wait for arm trajectory execution to finish.
         wait_timeout_s = max(self.result_timeout_s, max_duration_s + 15.0)
         for arm, result_future in result_futures.items():
             if not self._wait_for_future(result_future, wait_timeout_s):
