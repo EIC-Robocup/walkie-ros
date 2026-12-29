@@ -143,7 +143,7 @@ then has no ros2_control block at all.
 | `mujoco` | MuJoCo simulation (in progress) | `MujocoSystem` | `mujoco_ros2_control/MujocoSystemInterface` |
 | `topic_base` | Isaac Sim | `TopicBaseSystem` | `topic_based_ros2_control/TopicBasedSystem`, commands on `/isaac_joint_commands`, states from `/isaac_joint_states` |
 | `real_robot` | The real robot | `CubeMarsSystem` (wheels) | `cubemars_hardware/CubeMarsSystemHardware` on `can2` |
-| | | `HeadServoSystem` (head) | `dynamixel_hardware_interface/DynamixelHardware` on `/dev/ttyDynamixel`, 57600 baud, servo ID 2 |
+| | | `HeadServoSystem` (head) | `mock_components/GenericSystem`. The angle comes from `head_imu_corrector`. Do not enable the Dynamixel plugin while the corrector runs in `command` mode: the measured angle would become the servo goal |
 | | | `LiftSystem` (lift) | `mock_components/GenericSystem`. The real lift motor is controlled outside ros2_control by `lift_homing_node.py` in `robot_bringup`. |
 | | | `openarm_left_hardware_interface`, `openarm_right_hardware_interface` | `openarm_hardware/OpenArm_v10HW`, or `mock_components/GenericSystem` when the fake arm argument is true |
 

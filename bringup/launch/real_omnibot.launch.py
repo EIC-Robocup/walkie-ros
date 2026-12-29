@@ -721,6 +721,26 @@ def generate_launch_description():
         output='screen',
     )
 
+    # head_servo_joint runs on mock hardware: command the IMU angle to its controller
+    # so joint_broad stays the only /joint_states publisher. If the Dynamixel plugin
+    # is enabled again in ros2_control.xacro, do not use 'command' mode.
+    head_imu_corrector_node = Node(
+        package='walkie_tf',
+        executable='head_imu_corrector',
+        name='head_imu_corrector',
+        output='screen',
+        parameters=[{
+            'mode': 'command',
+            'imu_topic': '/zed_head/zed_node/imu/data',
+            'joint_states_in': '/joint_states',
+            'command_topic': '/head_servo_controller/commands',
+            'joint_name': 'head_servo_joint',
+            'urdf_origin_offset': 0.157079633,
+            'filter_alpha': 0.15,
+        }],
+        condition=IfCondition(use_zed),
+    )
+
     cloud_to_map = Node(
         package='walkie_perception',
         executable='cloud_to_map',
@@ -787,6 +807,7 @@ def generate_launch_description():
     # ld.add_action(foxgloveBridge_cmd)
     ld.add_action(rviz2)
     ld.add_action(walkie_tf_server)
+    ld.add_action(head_imu_corrector_node)
     ld.add_action(cloud_to_map)
     ld.add_action(ob_pose_service)
 
