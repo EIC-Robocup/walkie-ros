@@ -839,6 +839,15 @@ pixi run python simulation/mujoco/worlds/narrow_passages/authoring/run_scenario.
 and the person-following test. To walk the person yourself, run
 `run_follow.py --route click` and click points with RViz's **Publish Point**.
 
+To look at a fixed map coordinate instead, also on the real robot, run this after
+the bringup and Nav2 (add `--sim` in simulation). Type `X Y` to set the point, then
+`face`, `come` or `go X Y` to move; Enter cancels the goal. Do not run
+`human_follower_node.py` at the same time.
+
+```bash
+pixi run python scripts/look_at_test.py
+```
+
 !!! warning "Tested in MuJoCo only"
     The settings below are shared by simulation and the real robot and have not
     been tried on hardware yet. With `footprint_padding: 0.0` the costmaps keep
