@@ -15,6 +15,13 @@
         type: "mujoco_ros2_control_plugins/FreeJointStatePublisherPlugin"
         body_names: ["base_footprint"]
         publish_rate: 30.0
+      # Moves mocap bodies to poses on /mujoco/mocap/<body>/pose (walkie_mujoco_plugins).
+      # Worlds without the body skip it. narrow_passages has "person", a red sphere that
+      # run_follow.py walks along with its detected_human TF frame.
+      mocap_pose:
+        type: "walkie_mujoco_plugins/MocapPosePlugin"
+        body_names: ["person"]
+        topic_prefix: "/mujoco/mocap"
       mujoco_camera_plugin:
         type: "mujoco_ros2_control_plugins/CameraPlugin"
         camera_publish_rate: 5.0

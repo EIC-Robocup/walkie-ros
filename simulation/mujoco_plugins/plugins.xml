@@ -1,0 +1,11 @@
+<library path="walkie_mujoco_plugins">
+  <class name="walkie_mujoco_plugins/MocapPosePlugin"
+         type="walkie_mujoco_plugins::MocapPosePlugin"
+         base_class_type="mujoco_ros2_control_plugins::MuJoCoROS2ControlPluginBase">
+    <description>
+      Moves mocap bodies to the poses received on geometry_msgs/PoseStamped topics
+      (one topic per body). Bodies missing from the model are skipped, so the plugin
+      can stay configured for every world.
+    </description>
+  </class>
+</library>

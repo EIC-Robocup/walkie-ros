@@ -788,7 +788,7 @@ in `navigation/walkie-navigation/config/nav2/`.
     | Component | Setting |
     | --- | --- |
     | AMCL | `nav2_amcl::OmniMotionModel`. `set_initial_pose: true` at (0, 0, 0). |
-    | Controller | MPPI with `motion_model: "Omni"` and `Omni.plugin: "mppi::OmniMotionModel"`. `vx_max` and `vy_max` 0.3 m/s, `wz_max` 1.5 rad/s. `PathAngleCritic` with `offset_from_furthest: 20` and `max_angle_to_furthest: 0.1`, so the base faces its travel direction more closely (median crab angle 4 to 7° in MuJoCo, down from 16 to 23°; not tested on hardware; navigation `5df839a`). |
+    | Controller | MPPI with `motion_model: "Omni"` and `Omni.plugin: "mppi::OmniMotionModel"`. `vx_max` and `vy_max` 0.3 m/s, `wz_max` 1.5 rad/s. `FollowPath` wraps MPPI in `RotationShimController` and faces the path with `PathHeadingCritic`; see [Doors, corridors and person following](#doors-corridors-and-person-following). |
     | Footprint | `nav2_mppi_walkie_sim_params.yaml` and `nav2_mppi_walkie_real_param.yaml`, local and global: polygon from x = -0.285 m to x = 0.30 m, half width 0.239 m (about 0.59 m by 0.48 m). `nav2_mppi_walkie_real_restaurant_param.yaml`, local: larger, with the padding built in, from x = -0.305 m to x = 0.40 m, half width 0.339 m. |
     | Behavior tree | `default_nav_to_pose_bt_xml` is `behavior_tree/nav_to_pose_real_recovery_bt.xml` |
     | BT plugins | `compute_goal_heading_spin_bt_node`, `compute_goal_bearing_spin_bt_node`, `compute_path_heading_spin_bt_node` (built from `robot_navigation`) |
@@ -817,6 +817,126 @@ in `navigation/walkie-navigation/config/nav2/`.
     [Known issues](#known-issues)). `nav2_mppi_walkie_real_param.yaml` sets
     `voxel_layer.publish_voxel_map: False`, so only `stvl_layer` publishes
     there.
+
+### Doors, corridors and person following
+
+`FollowPath` faces the robot along the path, also through doors and narrow
+corridors. It turns at a corner before it drives on, so it goes through a door
+straight instead of sideways. `FollowPerson` keeps the robot facing a person
+(TF frame `detected_human`) while the path critics steer it.
+`human_follower_node.py` selects `FollowPerson` when it starts and switches back
+to `FollowPath` when it exits.
+
+Watch both in the MuJoCo world `narrow_passages` (two doors of 0.80 m and
+0.65 m, a 90° turn into a side door, a room with a wall across it):
+
+```bash
+pixi run ros2 launch robot_bringup nav_mujoco_omnibot.launch.py world:=narrow_passages spawn:=side_door
+pixi run python simulation/mujoco/worlds/narrow_passages/authoring/run_scenario.py side_door
+```
+
+`simulation/mujoco/worlds/narrow_passages/README.md` lists the other scenarios
+and the person-following test. To walk the person yourself, run
+`run_follow.py --route click` and click points with RViz's **Publish Point**.
+
+!!! warning "Tested in MuJoCo only"
+    The settings below are shared by simulation and the real robot and have not
+    been tried on hardware yet. With `footprint_padding: 0.0` the costmaps keep
+    no margin around the footprint; the collision monitor still stops on the
+    physical footprint.
+
+??? info "What changed for doors and corridors, and why"
+    All in `nav2_mppi_walkie_params.yaml` unless noted. Measured in MuJoCo,
+    `narrow_passages`, heading error from straight in the passage. These runs
+    also used a 0.90 m corridor narrowing to 0.70 m (corridor 7.0 / 9.5°), which
+    the world has since filled in.
+
+    | Change | Cause | Before | After |
+    | --- | --- | --- | --- |
+    | `PathHeadingCritic` (package `walkie_mppi_critics`) replaces `PathAngleCritic` | `PathAngleCritic` scores only the last trajectory point, so MPPI kept putting off turns and reached a door mid-turn | Side door 24 to 26° | 2 to 10° |
+    | `PathHeadingCritic.lookahead_distance: 0.4` | Wanted heading taken at the nearest path point: at a corner the robot sat aligned with the cut-off diagonal | Corner stalls up to 30 s | Turns, then drives on |
+    | `FollowPath` is a `RotationShimController` around MPPI (`primary_controller`) | MPPI's per-step noise rarely contains a sustained 1 rad turn | Slow turns at corners | Turns in place above 45° |
+    | Shim `closed_loop: false` | With odometry feedback, `PolygonSlow` (0.8 of every command) held the shim's turn at about 0.15 rad/s | 0.15 rad/s | 1.0 rad/s |
+    | `footprint_padding` 0.02 to 0.0 (local and global) | With the 5 cm grid the padded footprint left about 4 cm per side in a 0.65 m door | Stuck before the 0.65 m door in 4 of 6 runs | 0 of 6, about 18 s |
+    | `GoalAngleCritic.threshold_to_consider` 0.75 to 0.35 | The goal heading pulled every trajectory step once 0.75 m of path was left | 38° in a door just before the goal | 3 to 9° |
+    | `GoalCritic.cost_weight` 3.0 to 6.0 | Weak pull near the goal: the robot settled 0.09 to 0.13 m away and aborted outside `xy_goal_tolerance` | 3 of 6 aborted | 5 of 5 reached |
+    | `yaw_goal_tolerance` 0.01 to 0.05 (`general_goal_checker`) | MPPI settled about 1° off and never converged | Aborts at the goal | Reached |
+
+    Moving `FollowPath`'s MPPI settings under `FollowPath.primary_controller` is
+    required by the shim. A parameter file passed with `nav2_config:=` that still
+    has them directly under `FollowPath` keeps working, but without the shim and
+    the new critic.
+
+??? info "Person following (`FollowPerson`, `LookAtCritic`)"
+    `FollowPerson` is a copy of `FollowPath`'s MPPI settings without the shim,
+    `GoalAngleCritic` and `PathHeadingCritic`, plus `LookAtCritic` from
+    `walkie_mppi_critics`: cost `cost_weight` (8.0) × mean heading error toward
+    `target_frame` over the horizon. Without a transform newer than
+    `target_timeout` (1 s) it adds nothing. Keep the shared values of the two
+    blocks in step.
+
+    In narrow places `LookAtCritic` hands the heading over to the path, so the
+    robot goes through a door first and turns to the person afterwards. For every
+    scored trajectory step it takes the clearance, the distance to the nearest
+    lethal cell of the local costmap. Below `narrow_distance_min` (0.40 m, the
+    centre of a 0.80 m door) the step scores only the path heading error, weighted
+    by `narrow_path_heading_weight` (24.0). Above `narrow_distance_max` (0.60 m) it
+    scores only the look-at error. In between, the two are blended. A step never
+    looks at the person more than the steps before it, starting at the robot, so
+    the robot faces the path until it is out of the door. Set
+    `narrow_path_heading_weight: 0.0` to turn the hand-over off.
+
+    MuJoCo, person walking through the side door and then 3 m off to the side of
+    it while the robot is still in the corridor (`run_follow.py --route
+    diagonal`, `spawn:=side_door`):
+
+    | Hand-over | Runs | In the door |
+    | --- | --- | --- |
+    | Off | 3 | Stopped in the door mouth turned 23–32° toward the person; never got through while the person stood there (30 s and more) |
+    | On | 4 | Squared up to 84–89°, through in 6.4–8.5 s |
+
+    Through the 0.80 m and 0.65 m doors (`--route doors`, 3 runs each) the
+    hand-over changed nothing: the robot goes straight (under 5°) either way. In
+    1 run of 3, both with and without the hand-over, it stopped about 10 s in front
+    of the 0.65 m door before passing.
+
+    `human_follower_node.py` publishes the controller name on
+    `controller_selector` (parameter `controller`, default `FollowPerson`) and
+    places the goal 1.2 m before the person on the robot–person line, facing the
+    person. It resends the goal when the goal moves more than 0.05 m or the facing
+    turns more than 0.15 rad.
+
+    MuJoCo, person walking through the 0.80 m door, then sideways, then back
+    diagonally (`run_follow.py --route short`), mean / max facing error:
+
+    | Phase | `FollowPath` | `FollowPerson` |
+    | --- | --- | --- |
+    | Through the door | 3.6 / 9.1° | 0.8 / 2.6° |
+    | Person steps sideways | 9.0 / 20.3° | 6.4 / 13.1° |
+    | Person walks back diagonally | 13.9 / 51.5° | 8.2 / 27.2° |
+
+    On the longer `--route tour` (both doors, the side door, a loop in the big
+    room) the robot goes straight through the 0.80 m and 0.65 m doors (2.3 and
+    2.5°) and through the side door (29°, as the path bends toward the room).
+    Adding `PathHeadingCritic` itself to `FollowPerson` (weight 12) did not help:
+    the robot did not get through the side door.
+
+??? info "Known limits in narrow passages"
+    - **Combined speed:** the Omni motion model and the velocity smoother limit
+      `vx` and `vy` separately, so a diagonal command can reach 0.42 m/s. In the
+      MuJoCo runs the robot stayed at or below 0.32 m/s.
+    - **0.65 m doors and the collision monitor:** `VelocityPolygonStop`'s side
+      and diagonal bands reach 0.35 m from the centre, so in a door narrower than
+      0.70 m any command more than 22.5° off straight ahead is stopped.
+    - **Follower goal on a straight line:** `human_follower_node.py` places the
+      goal on the straight robot–person line. When the robot falls well behind at
+      a corner, that goal can lie in another corridor. In one `--route tour` run
+      the robot, 2–4 m behind after a stop at the 0.65 m door, drove into the
+      corridor lane below the side corridor and had to turn back. That lane is
+      now solid.
+    - **Wheel limits:** `omni_wheel_drive_controller` and `cubemars_hardware`
+      do not limit wheel speed; `publish_limited_velocity` in the controller
+      YAMLs is not a parameter of that controller.
 
 ## Sensors for navigation
 
