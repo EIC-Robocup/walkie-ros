@@ -123,6 +123,58 @@ def main():
     before = lift[-1][1]
     t.spin(1.0)
     check("lift stays there", abs(lift[-1][1] - before) < 1e-4)
+
+    # 4 still on: a move sent after the press is stopped, and the state is readable
+    from std_msgs.msg import String
+    from std_srvs.srv import SetBool
+    from rclpy.qos import DurabilityPolicy, QoSProfile
+    state = []
+    n.create_subscription(String, "/freedrive/state", lambda m: state.append(m.data),
+                          QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+    wait_ctrls(t, {"left_freedrive_controller": "active"}, 15)
+    t.spin(1.0)
+    check("state is FREEDRIVE", state[-1:] == ["FREEDRIVE"], str(state))
+    before = lift[-1][1]
+    lift_cmd.publish(Float64MultiArray(data=[20.0, 3.0, 2.0]))
+    n_nav = len(nav)
+    t.spin(1.5)
+    check("a lift move sent during freedrive does not run", abs(lift[-1][1] - before) < 0.005,
+          f"{before:.3f} -> {lift[-1][1]:.3f} m")
+    check("Nav2 goals keep being cancelled", len(nav) - n_nav > 3)
+
+    # 5 the service switches off and on
+    setter = n.create_client(SetBool, "/freedrive/set")
+    setter.wait_for_service(timeout_sec=5)
+    t.wait(setter.call_async(SetBool.Request(data=False)))
+    wait_ctrls(t, {"left_joint_trajectory_controller": "active"}, 15)
+    t.spin(2.0)
+    check("service off: state OFF, drives again", state[-1:] == ["OFF"], str(state))
+    t.wait(setter.call_async(SetBool.Request(data=True)))
+    c = wait_ctrls(t, {"left_freedrive_controller": "active"}, 15)
+    t.spin(2.0)
+    check("service on: freedrive", c.get("left_freedrive_controller") == "active" and state[-1:] == ["FREEDRIVE"],
+          str(state))
+    os.killpg(p.pid, signal.SIGINT)
+    p.wait(20)
+
+    # 6 an arm that cannot run freedrive (right: no kp/kd): the robot stays stopped until switched off
+    del state[:]
+    p = freedrive("--arms", "right", "--joy")
+    read_until(p, "waiting for button 1", 20)
+    t.spin(1.0)
+    t.wait(setter.call_async(SetBool.Request(data=True)))
+    speed[0] = 0.3
+    t.spin(5.0)
+    check("cannot start: stays STOPPED, base blocked", state[-1:] == ["STOPPED"] and wheels[-1][1] == 0.0
+          and time.time() - wheels[-1][0] < 0.3, f"{state}, {wheels[-1]}")
+    speed[0] = 0.0
+    t.wait(setter.call_async(SetBool.Request(data=False)))
+    t.spin(2.5)
+    speed[0] = 0.3
+    t.spin(1.0)
+    check("switched off: drives again", state[-1:] == ["OFF"] and abs(wheels[-1][1] - 0.3) < 1e-3,
+          f"{state}, {wheels[-1]}")
+    speed[0] = 0.0
     os.killpg(p.pid, signal.SIGINT)
     p.wait(20)
     print(f"\n{sum(RESULTS)}/{len(RESULTS)} passed")

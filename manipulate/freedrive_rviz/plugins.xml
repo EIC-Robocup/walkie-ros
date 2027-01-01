@@ -1,0 +1,6 @@
+<library path="walkie_freedrive_rviz">
+  <class name="walkie_freedrive_rviz/FreedrivePanel" type="walkie_freedrive_rviz::FreedrivePanel"
+         base_class_type="rviz_common::Panel">
+    <description>Button that switches freedrive (soft stop) on and off.</description>
+  </class>
+</library>

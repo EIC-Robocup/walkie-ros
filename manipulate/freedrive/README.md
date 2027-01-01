@@ -11,6 +11,9 @@ pixi run ros2 run walkie_freedrive freedrive.py --arms left    # or right
 pixi run ros2 run walkie_freedrive freedrive.py --restore      # after a crashed run
 ```
 
+`real_omnibot.launch.py` also runs freedrive as a robot state and soft stop
+(`launch/freedrive_state.launch.py`: joystick circle, `/freedrive/set`, `/freedrive/state`).
+
 Ctrl+C ends freedrive: the arm holds its pose on
 `<side>_joint_trajectory_controller` until MoveIt sends the next motion.
 
@@ -62,7 +65,8 @@ Ctrl+C ends freedrive: the arm holds its pose on
 | `src/freedrive_controller.cpp` | ros2_control controller `walkie_freedrive/FreedriveController` (`~/enable`, `~/heartbeat`, `~/state`) |
 | `walkie_freedrive/session.py` | `FreedriveSession`: checks arms, stops motion, switches controllers (for the script and the joystick later) |
 | `walkie_freedrive/payload.py` | Weighs a held object from the joint torques, no ROS |
-| `scripts/freedrive.py` | Command-line script |
+| `scripts/freedrive.py` | Command-line script; with `--joy`, the freedrive state node |
+| `launch/freedrive_state.launch.py` | Starts the state node (included by `real_omnibot.launch.py`) |
 | `config/freedrive.yaml` | `<side>_freedrive_controller`, `<side>_gripper_freedrive_controller` |
 | `test/test_freedrive_core.cpp`, `test/test_gripper_core.cpp` | gtests of the control laws (the gripper against a small simulated plant) |
 | `test/test_payload.py` | pytest of the weighing |

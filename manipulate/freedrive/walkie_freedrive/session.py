@@ -225,7 +225,7 @@ class FreedriveSession:
         self._stop_pub = node.create_publisher(String, "/trajectory_execution_event", 1)
         self._lift_stop = node.create_publisher(Empty, "/lift/stop", 1)
         self.base = None              # BaseStop, with stop_base_too()
-        self.hold_base = False        # keep the base stopped
+        self.hold = False             # soft stop: keep cancelling motions and keep the base stopped
         node.create_subscription(JointState, "/joint_states", self._on_js, QoSProfile(depth=10))
         node.create_subscription(String, "/robot_description", lambda m: setattr(self, "_urdf", m.data),
                                  QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
@@ -408,10 +408,10 @@ class FreedriveSession:
 
     # ------------------------------------------------------------------ motion override
     def stop_base_too(self):
-        """From now on halt() also stops the base and cancels Nav2; hold_base keeps it stopped."""
+        """From now on halt() also stops the base and cancels Nav2; hold keeps it stopped."""
         for a in NAV_ACTIONS:
             self._cancel[a] = self.node.create_client(CancelGoal, f"{a}/_action/cancel_goal")
-        self.base = BaseStop(self.node, lambda: self.hold_base or time.monotonic() < self._halt_until)
+        self.base = BaseStop(self.node, lambda: self.hold or time.monotonic() < self._halt_until)
 
     def not_stoppable(self):
         """What halt() cannot reach right now (old or missing nodes)."""
@@ -450,7 +450,8 @@ class FreedriveSession:
             self.cancelled.add(action)
 
     def _halt_again(self):
-        if time.monotonic() < self._halt_until and time.monotonic() - self._last_halt > 0.15:
+        # while held, goals and lift commands sent after the press are stopped as well
+        if (self.hold or time.monotonic() < self._halt_until) and time.monotonic() - self._last_halt > 0.15:
             self._halt_once()
 
     def stop_motions(self, timeout=1.0):

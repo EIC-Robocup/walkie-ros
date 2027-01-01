@@ -27,6 +27,8 @@
   <exec_depend>position_controllers</exec_depend>
   <exec_depend>omni_wheel_drive_controller</exec_depend>
   <exec_depend>twist_mux</exec_depend>
+  <exec_depend>walkie_freedrive</exec_depend>
+  <exec_depend>walkie_freedrive_rviz</exec_depend>
   <exec_depend>foxglove_bridge</exec_depend>
   <exec_depend>walkie_description</exec_depend>
   <exec_depend>walkie_tf</exec_depend>

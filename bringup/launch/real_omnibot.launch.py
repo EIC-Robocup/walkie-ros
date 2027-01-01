@@ -656,6 +656,21 @@ def generate_launch_description():
         condition=IfCondition(use_zed),
     )
 
+    # Freedrive as a robot state and soft stop: joystick circle or /freedrive/set.
+    declare_use_freedrive = DeclareLaunchArgument(
+        "use_freedrive",
+        default_value="true",
+        description="Start the freedrive state node (soft stop + hand-guided arms)",
+    )
+    freedrive_state = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(
+            os.path.join(
+                get_package_share_directory("walkie_freedrive"), "launch", "freedrive_state.launch.py"
+            )
+        ),
+        condition=IfCondition(LaunchConfiguration("use_freedrive")),
+    )
+
     rosbridge_launch = IncludeLaunchDescription(
         AnyLaunchDescriptionSource(
             os.path.join(
@@ -738,6 +753,7 @@ def generate_launch_description():
     # Add launch arguments
     ld.add_action(declare_use_zed)
     ld.add_action(declare_use_zed_watchdog)
+    ld.add_action(declare_use_freedrive)
     ld.add_action(declare_use_rviz)
     ld.add_action(declare_use_arm)
     ld.add_action(declare_use_fake_arm_hardware)
@@ -773,6 +789,7 @@ def generate_launch_description():
     ld.add_action(zed_watchdog_node)
     ld.add_action(zed_self_filter)
     ld.add_action(rosbridge_launch)
+    ld.add_action(freedrive_state)
     # ld.add_action(foxgloveBridge_cmd)
     ld.add_action(rviz2)
     ld.add_action(lift_joint_state_relay)

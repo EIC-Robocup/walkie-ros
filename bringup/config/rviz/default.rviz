@@ -36,6 +36,8 @@ Panels:
     SyncSource: LaserScan
   - Class: nav2_rviz_plugins/Navigation 2
     Name: Navigation 2
+  - Class: walkie_freedrive_rviz/FreedrivePanel
+    Name: Freedrive
 Visualization Manager:
   Class: ""
   Displays:

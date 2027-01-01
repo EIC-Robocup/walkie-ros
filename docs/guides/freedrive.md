@@ -49,33 +49,61 @@ Hand it back to the trajectory controller with:
 pixi run ros2 run walkie_freedrive freedrive.py --restore
 ```
 
-## Start and stop it with the joystick
+## Freedrive as a robot state and soft stop { #start-and-stop-it-with-the-joystick }
 
-With the joystick launch running (it publishes `/joy`), leave this open in a terminal:
+`real_omnibot.launch.py` starts a node that holds freedrive as an on/off state of
+the robot (`use_freedrive:=false` leaves it out). Switching it on stops the robot,
+then frees the arms.
+
+| Action | How |
+| --- | --- |
+| Toggle | **Circle** (B on Xbox), with the joystick launch running |
+| Button | **Freedrive** panel in the RViz that `real_omnibot.launch.py` opens |
+| Switch on / off | `pixi run ros2 service call /freedrive/set std_srvs/srv/SetBool "{data: true}"` (or `false`) |
+| Read the state | `/freedrive/state` (`std_msgs/String`, latched) |
+
+| State | Meaning |
+| --- | --- |
+| `OFF` | Normal operation |
+| `STARTING` | Robot stopped, weighing and switching controllers. Do not touch the arms |
+| `FREEDRIVE` | Arms can be guided by hand, base blocked |
+| `STOPPED` | Robot stopped and base blocked, but the arms are **not** free (no usable arm, or a fault). Switch off to release |
+
+When the arms enter freedrive, the robot's default speaker plays
+`manipulate/freedrive/sounds/helios_weii.mp3` (launch argument `sound:=` picks another file,
+empty for none). It does not play when the state ends up `STOPPED`.
+
+What switching on does, and holds until you switch off:
+
+- Cancels every motion and running plan (MoveIt, MonoPi, the commander, Nav2) and stops the lift.
+  Goals and lift commands sent later are stopped too; a lift command can move it briefly first.
+- Brakes the base at 2 m/s² and **keeps it stopped**, also for the sticks. It is free again 1 s
+  after switching off, once the sticks are released.
+- Both arms stop, even if freedrive cannot start.
+
+Switching off leaves the arms holding their pose. Nothing that was cancelled resumes.
+
+- Keep your hands off the arm for about 2 s after switching on: a held object is weighed first.
+- Switching off with an object in the gripper keeps the grip. Pull the fingers open, and
+  the gripper goes back to MoveIt by itself after 1 s.
+- Pressing twice quickly stops the arms and leaves them holding, without freedrive.
+- The X button (cross) is unchanged: it only cancels Nav2 navigation.
+- If the joystick disconnects while freedrive is on, it stays on. Switch it off with the service.
+
+To pick other arms or another button, or to run it without the bringup:
 
 ```bash
-pixi run ros2 launch joy_interface joy_control_smooth.launch.py dev:=/dev/input/js0
-pixi run ros2 run walkie_freedrive freedrive.py --arms right --joy
+pixi run ros2 launch walkie_freedrive freedrive_state.launch.py arms:=right joy_button:=1
 ```
 
-- **Circle** (B on Xbox) turns freedrive on, without asking for Enter. The next press
-  turns it off, and the arm holds its pose. `--joy-button N` picks another button.
-- Keep your hands off the arm for about 2 s after the press: a held object is weighed first.
-- Turning it off with an object in the gripper keeps the grip. Pull the fingers open, and
-  the gripper goes back to MoveIt by itself after 1 s.
-- **Every press also stops arms, lift and base**, on or off. At that moment it cancels every
-  motion and running plan (MoveIt, MonoPi, the commander, Nav2), and repeats that until
-  freedrive is on (after switching off: for 1 s). The base brakes at 2 m/s².
-- **The base stays stopped while freedrive is on**, also for the sticks. It is free again 1 s
-  after switching off, once the sticks are released.
-  Both arms stop, even if freedrive cannot start.
-- Pressing twice quickly stops the arms and leaves them holding, without freedrive.
-- If the joystick disconnects while freedrive is on, it stays on. Stop it with Ctrl+C.
+Only one copy can run. The commands in [Run it on the real robot](#run-it-on-the-real-robot)
+still work while the state is `OFF`; do not switch the state on while one of them runs.
 
 !!! danger "Not a replacement for the emergency stop"
-    The button works only while the joystick, Zenoh, this script and `ros2_control_node` all
-    run. It does not cut motor power, and it cannot stop the lift while it homes. Keep
-    someone at the power switch.
+    The soft stop works only while the computer, Zenoh, this node and `ros2_control_node`
+    all run (the joystick too, for the button). It does not cut motor power, and it cannot
+    stop the lift while it homes. If the node dies, the base is unblocked after 0.5 s.
+    Keep someone at the power switch.
 
 ## The gripper
 
