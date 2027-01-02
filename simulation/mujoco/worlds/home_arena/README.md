@@ -1,7 +1,8 @@
 # home_arena
 
 A RoboCup@Home-like arena for person following: 8 m × 6 m, four rooms split by a cross of
-walls, one 0.75 m opening in each wall arm, furniture in the rooms. Scene and map are
+walls, one 0.90 m opening in each wall arm (the minimum door width of the RoboCup@Home 2026
+rules), furniture in the rooms. Scene and map are
 generated together by `authoring/make_world.py`, so they always match.
 
 | Opening | Centre | Crossed (person's loop) |

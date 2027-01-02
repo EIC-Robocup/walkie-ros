@@ -9,7 +9,7 @@ tested yet.
 Named worlds are rooms with their own map and spawns that both launch files load with
 `world:=NAME`. See [Add a named world](#add-a-named-world). The first one is the
 [Chula Pat14 room](simulation-chula-pat14.md). `narrow_passages` has doors and narrow
-corridors for Nav2 tests, and `home_arena` four RoboCup@Home-like rooms with 0.75 m
+corridors for Nav2 tests, and `home_arena` four RoboCup@Home-like rooms with 0.90 m
 openings for person following; see
 [Doors, corridors and person following](navigation.md#doors-corridors-and-person-following).
 

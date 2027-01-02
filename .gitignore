@@ -224,3 +224,7 @@ hardware/camera/zed-ros2-wrapper/
 
 # Planner research and earlier benchmarks: kept locally, not part of the repository
 experiments/
+
+# Local research notes and reports
+research_notes/
+reports/

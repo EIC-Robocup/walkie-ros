@@ -837,7 +837,7 @@ pixi run python simulation/mujoco/worlds/narrow_passages/authoring/run_scenario.
 
 `simulation/mujoco/worlds/narrow_passages/README.md` lists the other scenarios
 and the person-following test. For four rooms like a RoboCup@Home arena, with a
-person looping through their 0.75 m openings, see
+person looping through their 0.90 m openings (the rulebook's minimum door width), see
 `simulation/mujoco/worlds/home_arena/README.md`. To walk the person yourself, run
 `run_follow.py --route click` and click points with RViz's **Publish Point**.
 
@@ -916,8 +916,8 @@ pixi run python scripts/look_at_test.py
     | Only as far as it fits, `footprint_margin` 0.05 m | 4 | Through in 4.8–5.3 s, at most 1 collision-monitor stop per run |
     | Only as far as it fits, `footprint_margin` 0.08 m (current) | 3 | Through in 8–42 s |
 
-    World `home_arena` (four rooms, 0.75 m openings, `run_follow.py --route
-    home_loop`, 3 minutes):
+    World `home_arena` with its earlier 0.75 m openings (worst case; now 0.90 m),
+    `run_follow.py --route home_loop`, 3 minutes:
 
     | `footprint_margin` | Per opening | Collision-monitor stops |
     | --- | --- | --- |
@@ -937,7 +937,7 @@ pixi run python scripts/look_at_test.py
 
     `human_follower_node.py` publishes the controller name on
     `controller_selector` (parameter `controller`, default `FollowPerson`) and
-    places the goal 1.2 m before the person on the robot–person line, facing the
+    places the goal 0.8 m before the person on the robot–person line, facing the
     person. It resends the goal when the goal moves more than 0.05 m or the facing
     turns more than 0.15 rad.
 
@@ -1281,7 +1281,7 @@ problems. See [Known issues](#known-issues).
     | --- | --- | --- |
     | `current_pose_publisher.py` | `nav_sim_omnibot.launch.py`, `real_omnibot.launch.py` | Publishes the `map` to `base_footprint` transform on `current_pose` (`nav_msgs/msg/Odometry`) |
     | `head_tilt_near_goal_node.py` | Real localization and mapping launches | Tilts the head down near the goal |
-    | `human_follower_node.py` | Nothing | Sends `/goal_pose` 1.2 m from the `detected_human` TF frame, every 0.5 s |
+    | `human_follower_node.py` | Nothing | Sends `/goal_pose` 0.8 m (`SAFE_DISTANCE`) from the `detected_human` TF frame, every 0.5 s |
     | `accel_stamp_node.py` | Nothing (commented out in the Isaac launch) | Velocity ramping and stamping |
     | `pointcloud_self_filter_node.py` | Nothing | Older box-crop filter, replaced by `robot_self_filter` |
     | `stvl_decay_manager_node.py` | Nothing | Older approach that froze STVL near the goal, replaced by head tilting |

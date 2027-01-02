@@ -106,11 +106,13 @@ DOORS = [
     ("0.65 m door", 7.7, 8.3, 0.5, 2.5, 0.0),
     ("side door", 5.4, 6.6, 4.95, 5.35, 90.0),
 ]
-HOME_DOORS = [   # home_arena: the four 0.75 m openings, straight = the loop's direction
-    ("bottom opening", 3.7, 4.3, 0.675, 1.425, 0.0),
-    ("right opening", 6.225, 6.975, 2.2, 2.8, 90.0),
-    ("top opening", 3.7, 4.3, 4.475, 5.225, 180.0),
-    ("left opening", 1.425, 2.175, 2.2, 2.8, -90.0),
+HOME_OPENING = 0.90   # home_arena opening width (OPENING in its make_world.py)
+_HO = HOME_OPENING / 2
+HOME_DOORS = [   # home_arena: the four openings, straight = the loop's direction
+    ("bottom opening", 3.7, 4.3, 1.05 - _HO, 1.05 + _HO, 0.0),
+    ("right opening", 6.6 - _HO, 6.6 + _HO, 2.2, 2.8, 90.0),
+    ("top opening", 3.7, 4.3, 4.85 - _HO, 4.85 + _HO, 180.0),
+    ("left opening", 1.8 - _HO, 1.8 + _HO, 2.2, 2.8, -90.0),
 ]
 
 
@@ -275,16 +277,26 @@ def main() -> int:
               f"{max(errs) if errs else float('nan'):14.1f} {min(r['dist'] for r in ph):8.2f} "
               f"{max(r['dist'] for r in ph):8.2f}")
     if args.route in LOOP_ROUTES:
-        # per lap and opening: time the robot's centre spent in it, and its heading
-        print(f"{'lap':>3s} {'opening':16s} {'time in it':>10s} {'max |yaw err| from straight':>28s}")
-        for lp in sorted({r["lap"] for r in rows}):
-            for name, x0, x1, y0, y1, straight in HOME_DOORS:
-                door = [r for r in rows if r["lap"] == lp and x0 <= r["x"] <= x1 and y0 <= r["y"] <= y1]
-                if not door:
-                    print(f"{lp:3d} {name:16s} {'not passed':>10s}")
-                    continue
-                worst = max(abs(math.degrees(wrap(math.radians(r["yaw_deg"] - straight)))) for r in door)
-                print(f"{lp:3d} {name:16s} {door[-1]['t'] - door[0]['t']:9.1f}s {worst:27.1f} deg")
+        # each pass of the robot's centre through an opening, in time order: how long
+        # it took and how far the robot was turned from straight through
+        passes = []
+        for name, x0, x1, y0, y1, straight in HOME_DOORS:
+            seg = []
+            for r in rows + [None]:
+                inside = r is not None and x0 <= r["x"] <= x1 and y0 <= r["y"] <= y1
+                if inside and seg and r["t"] - seg[-1]["t"] > 1.0:
+                    passes.append((name, straight, seg))
+                    seg = []
+                if inside:
+                    seg.append(r)
+                elif seg:
+                    passes.append((name, straight, seg))
+                    seg = []
+        passes.sort(key=lambda p: p[2][0]["t"])
+        print(f"{'pass':>4s} {'opening':16s} {'at t':>7s} {'time in it':>10s} {'max |yaw err| from straight':>28s}")
+        for i, (name, straight, seg) in enumerate(passes, 1):
+            worst = max(abs(math.degrees(wrap(math.radians(r["yaw_deg"] - straight)))) for r in seg)
+            print(f"{i:4d} {name:16s} {seg[0]['t']:6.1f}s {seg[-1]['t'] - seg[0]['t']:9.1f}s {worst:27.1f} deg")
         node.destroy_node()
         rclpy.shutdown()
         return 0

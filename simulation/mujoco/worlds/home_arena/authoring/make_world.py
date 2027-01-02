@@ -4,7 +4,8 @@
     pixi run python simulation/mujoco/worlds/home_arena/authoring/make_world.py
 
 A RoboCup@Home-like arena (map frame = scene frame, metres), 8 m x 6 m, four rooms
-split by a cross of walls (x = 4, y = 2.5). Each wall arm has one 0.75 m opening, so the
+split by a cross of walls (x = 4, y = 2.5). Each wall arm has one 0.90 m opening (the
+RoboCup@Home 2026 minimum door width), so the
 rooms connect in a ring:
 
     top-left  | top-right        openings: x=4 at y=4.85 (top),  x=4 at y=1.05 (bottom),
@@ -35,7 +36,8 @@ RES = 0.05          # map resolution
 X0, Y0, X1, Y1 = 0.0, 0.0, 8.0, 6.0   # outer interior bounds
 CROSS_X = 4.0       # cross wall, vertical arm
 CROSS_Y = 2.5       # cross wall, horizontal arm
-OPENING = 0.75      # clear width of every opening
+OPENING = 0.90      # clear width of every opening: the rulebook's minimum door width
+                    # (0.75 m was the earlier worst-case test)
 OPEN_TOP = 4.85     # opening centres: on x=CROSS_X (y), on y=CROSS_Y (x)
 OPEN_BOTTOM = 1.05
 OPEN_LEFT = 1.8
