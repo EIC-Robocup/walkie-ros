@@ -884,30 +884,37 @@ pixi run python scripts/look_at_test.py
     `target_timeout` (1 s) it adds nothing. Keep the shared values of the two
     blocks in step.
 
-    In narrow places `LookAtCritic` hands the heading over to the path, so the
-    robot goes through a door first and turns to the person afterwards. For every
-    scored trajectory step it takes the clearance, the distance to the nearest
-    lethal cell of the local costmap. Below `narrow_distance_min` (0.40 m, the
-    centre of a 0.80 m door) the step scores only the path heading error, weighted
-    by `narrow_path_heading_weight` (24.0). Above `narrow_distance_max` (0.60 m) it
-    scores only the look-at error. In between, the two are blended. A step never
-    looks at the person more than the steps before it, starting at the robot, so
-    the robot faces the path until it is out of the door. Set
-    `narrow_path_heading_weight: 0.0` to turn the hand-over off.
+    Facing the person is a secondary objective: `LookAtCritic` faces the person
+    only as far as the robot can still drive along the path. Each control cycle,
+    along `check_distance` (1.4 m) of path ahead, it finds the heading closest to
+    facing the person at which the robot fits, trying `heading_steps` (8) steps
+    from the path direction toward the person. A heading fits when the footprint,
+    grown by `footprint_margin` (0.05 m), touches no lethal cell of the local
+    costmap. If the path leaves more than `direction_tolerance` (22.5°) off the
+    robot's nose, the margin is `crab_margin` (0.12 m) instead, the room the
+    collision monitor's diagonal and side bands need (0.35 m from the centre;
+    the forward band needs 0.26 m). Going backward from the far end, the heading
+    turns at most `max_turn_per_meter` (1.5 rad/m) along the path, so the robot
+    turns gradually before a door instead of all at once at its entrance, because
+    MPPI finds large turns slowly. Every trajectory step is scored against the
+    heading at its nearest path point, with weight `cost_weight` (8.0) where the
+    robot can face the person, rising to `constrained_weight` (24.0) where it
+    can't. Set `feasibility_check: false` to score only the look-at error.
 
     MuJoCo, person walking through the side door and then 3 m off to the side of
     it while the robot is still in the corridor (`run_follow.py --route
     diagonal`, `spawn:=side_door`):
 
-    | Hand-over | Runs | In the door |
+    | Heading toward the person | Runs | In the side door |
     | --- | --- | --- |
-    | Off | 3 | Stopped in the door mouth turned 23–32° toward the person; never got through while the person stood there (30 s and more) |
-    | On | 4 | Squared up to 84–89°, through in 6.4–8.5 s |
+    | Always (plain look-at) | 3 | Stopped in the door mouth turned 23–32° toward the person; never got through while the person stood there (30 s and more) |
+    | Clearance blend (earlier version: path heading below 0.40–0.60 m from a wall) | 4 | Through in 6.4–8.5 s |
+    | Only as far as it fits (current) | 4 | Through in 4.8–5.3 s, at most 1 collision-monitor stop per run |
 
-    Through the 0.80 m and 0.65 m doors (`--route doors`, 3 runs each) the
-    hand-over changed nothing: the robot goes straight (under 5°) either way. In
-    1 run of 3, both with and without the hand-over, it stopped about 10 s in front
-    of the 0.65 m door before passing.
+    The first feasibility versions got stuck: a check for fitting only (2 cm
+    margin) let the robot enter 44° turned, where the collision monitor's
+    diagonal band stops it, and a fixed line-up distance left MPPI a 60° turn at
+    the door.
 
     `human_follower_node.py` publishes the controller name on
     `controller_selector` (parameter `controller`, default `FollowPerson`) and
@@ -925,8 +932,10 @@ pixi run python scripts/look_at_test.py
     | Person walks back diagonally | 13.9 / 51.5° | 8.2 / 27.2° |
 
     On the longer `--route tour` (both doors, the side door, a loop in the big
-    room) the robot goes straight through the 0.80 m and 0.65 m doors (2.3 and
-    2.5°) and through the side door (29°, as the path bends toward the room).
+    room, around its middle wall) the robot goes straight through the 0.80 m and
+    0.65 m doors (1.0 and 8.6°). At the side door it squares up to about 80°,
+    waits about 5 s in the door mouth and drives through, turning toward the
+    person (54° off straight) only as it leaves the wall plane.
     Adding `PathHeadingCritic` itself to `FollowPerson` (weight 12) did not help:
     the robot did not get through the side door.
 
