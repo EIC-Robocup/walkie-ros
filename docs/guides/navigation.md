@@ -836,7 +836,9 @@ pixi run python simulation/mujoco/worlds/narrow_passages/authoring/run_scenario.
 ```
 
 `simulation/mujoco/worlds/narrow_passages/README.md` lists the other scenarios
-and the person-following test. To walk the person yourself, run
+and the person-following test. For four rooms like a RoboCup@Home arena, with a
+person looping through their 0.75 m openings, see
+`simulation/mujoco/worlds/home_arena/README.md`. To walk the person yourself, run
 `run_follow.py --route click` and click points with RViz's **Publish Point**.
 
 To look at a fixed map coordinate instead, also on the real robot, run this after
@@ -888,9 +890,11 @@ pixi run python scripts/look_at_test.py
     only as far as the robot can still drive along the path. Each control cycle,
     along `check_distance` (1.4 m) of path ahead, it finds the heading closest to
     facing the person at which the robot fits, trying `heading_steps` (8) steps
-    from the path direction toward the person. A heading fits when the footprint,
-    grown by `footprint_margin` (0.05 m), touches no lethal cell of the local
-    costmap. If the path leaves more than `direction_tolerance` (22.5°) off the
+    from the path direction toward the person. If the path direction itself does
+    not fit (the path bends right after an opening), it starts from the nearest
+    heading that does, searched `search_steps` (9) steps of 5° to either side. A
+    heading fits when the footprint, grown by `footprint_margin` (0.08 m), touches
+    no lethal cell of the local costmap. If the path leaves more than `direction_tolerance` (22.5°) off the
     robot's nose, the margin is `crab_margin` (0.12 m) instead, the room the
     collision monitor's diagonal and side bands need (0.35 m from the centre;
     the forward band needs 0.26 m). Going backward from the far end, the heading
@@ -909,7 +913,22 @@ pixi run python scripts/look_at_test.py
     | --- | --- | --- |
     | Always (plain look-at) | 3 | Stopped in the door mouth turned 23–32° toward the person; never got through while the person stood there (30 s and more) |
     | Clearance blend (earlier version: path heading below 0.40–0.60 m from a wall) | 4 | Through in 6.4–8.5 s |
-    | Only as far as it fits (current) | 4 | Through in 4.8–5.3 s, at most 1 collision-monitor stop per run |
+    | Only as far as it fits, `footprint_margin` 0.05 m | 4 | Through in 4.8–5.3 s, at most 1 collision-monitor stop per run |
+    | Only as far as it fits, `footprint_margin` 0.08 m (current) | 3 | Through in 8–42 s |
+
+    World `home_arena` (four rooms, 0.75 m openings, `run_follow.py --route
+    home_loop`, 3 minutes):
+
+    | `footprint_margin` | Per opening | Collision-monitor stops |
+    | --- | --- | --- |
+    | 0.05 m | Froze about 50 s in one opening, 24° turned and 6 cm off centre: the monitor's forward band and its rotation ring (0.336 m) both reached the jamb | 23 |
+    | 0.08 m (current) | 2.3–2.8 s, worst 10 s | 2 |
+
+    The larger margin keeps the robot straighter in 0.75 m openings, which leave
+    it and the collision monitor about ±15° and a few centimetres. It costs
+    time where a 90° turn leads straight into a door (the `narrow_passages` side
+    door). The parameter is dynamic:
+    `ros2 param set /controller_server FollowPerson.LookAtCritic.footprint_margin 0.05`.
 
     The first feasibility versions got stuck: a check for fitting only (2 cm
     margin) let the robot enter 44° turned, where the collision monitor's

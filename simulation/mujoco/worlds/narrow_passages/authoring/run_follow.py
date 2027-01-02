@@ -23,6 +23,8 @@ Routes (--route):
                   no collisions). Runs until Ctrl+C, then prints the summary.
   diagonal        (spawn:=side_door) through the side door, then off to the side of it, so
                   the robot reaches the door while the person stands diagonally to it
+  home_loop       world:=home_arena: a loop through the four 0.75 m openings, repeated
+                  until Ctrl+C (about 75 s a lap); the door report is per lap
 
 Printed per phase: the robot's heading error toward the person (only while the person is
 more than 0.5 m away) and the distance to the person; per door the robot passed, how far it
@@ -82,6 +84,20 @@ ROUTES = {
         ("room: back below the wall", 6.0, 6.1, 6.0),
     ],
 }
+# world home_arena (simulation/mujoco/worlds/home_arena): repeated from its second point on
+ROUTES["home_loop"] = [
+    ("start", 2.45, 1.2, 4.0),
+    ("to the bottom opening", 3.4, 1.05, 0.0),
+    ("through the bottom opening", 4.6, 1.05, 0.0),
+    ("bottom-right room", 6.6, 1.9, 0.0),
+    ("through the right opening", 6.6, 3.1, 0.0),
+    ("top-right room", 4.6, 4.85, 0.0),
+    ("through the top opening", 3.4, 4.85, 0.0),
+    ("top-left room", 1.8, 3.9, 0.0),
+    ("through the left opening", 1.8, 1.9, 0.0),
+    ("back to the start", 2.45, 1.2, 0.0),
+]
+LOOP_ROUTES = {"home_loop"}
 WALK = 0.2   # below the robot speed in narrow places (0.8 x 0.3 m/s under PolygonSlow)
 PERSON_Z = 1.7   # sphere height, as in make_world.py
 # (name, x0, x1, y0, y1, straight-through heading in degrees): robot centre inside = in the door
@@ -89,6 +105,12 @@ DOORS = [
     ("0.80 m door", 3.7, 4.3, 0.5, 2.5, 0.0),
     ("0.65 m door", 7.7, 8.3, 0.5, 2.5, 0.0),
     ("side door", 5.4, 6.6, 4.95, 5.35, 90.0),
+]
+HOME_DOORS = [   # home_arena: the four 0.75 m openings, straight = the loop's direction
+    ("bottom opening", 3.7, 4.3, 0.675, 1.425, 0.0),
+    ("right opening", 6.225, 6.975, 2.2, 2.8, 90.0),
+    ("top opening", 3.7, 4.3, 4.475, 5.225, 180.0),
+    ("left opening", 1.425, 2.175, 2.2, 2.8, -90.0),
 ]
 
 
@@ -172,6 +194,7 @@ def main() -> int:
               "where it should walk; Ctrl+C ends.", flush=True)
 
     rows = []
+    lap = [1]
 
     def sample():
         r = node.robot()
@@ -180,7 +203,7 @@ def main() -> int:
         x, y, yaw = r
         d = math.hypot(node.px - x, node.py - y)
         err = math.degrees(wrap(math.atan2(node.py - y, node.px - x) - yaw)) if d > 0.5 else float("nan")
-        rows.append({"t": round(time.time() - t0, 2), "phase": node.phase, "x": round(x, 3), "y": round(y, 3),
+        rows.append({"t": round(time.time() - t0, 2), "lap": lap[0], "phase": node.phase, "x": round(x, 3), "y": round(y, 3),
                      "yaw_deg": round(math.degrees(yaw), 1), "px": round(node.px, 3), "py": round(node.py, 3),
                      "dist": round(d, 3), "face_err_deg": round(err, 1) if err == err else ""})
 
@@ -210,6 +233,24 @@ def main() -> int:
         except KeyboardInterrupt:
             # the terminal sends Ctrl+C to pixi as well, which passes it on: ignore the repeat
             signal.signal(signal.SIGINT, signal.SIG_IGN)
+    elif args.route in LOOP_ROUTES:
+        print("the person loops until Ctrl+C", flush=True)
+        try:
+            hold(route[0][3])
+            first = True
+            while True:
+                for i, (name, gx, gy, wait) in enumerate(route[1:]):
+                    # a new lap starts when the person enters the first opening again, so the
+                    # robot, a little behind, has left the last opening of the lap before
+                    if i == 1 and not first:
+                        print(f"lap {lap[0]} done", flush=True)
+                        lap[0] += 1
+                    node.phase = name
+                    walk(gx, gy)
+                    hold(wait)
+                first = False
+        except KeyboardInterrupt:
+            signal.signal(signal.SIGINT, signal.SIG_IGN)   # as for click
     else:
         hold(route[0][3])
         for name, gx, gy, wait in route[1:]:
@@ -222,7 +263,7 @@ def main() -> int:
             w = csv.DictWriter(f, fieldnames=list(rows[0]))
             w.writeheader()
             w.writerows(rows)
-    if args.route != "click":
+    if args.route != "click" and args.route not in LOOP_ROUTES:
         hold(10.0)   # let the robot catch up at the end
     print(f"{'phase':22s} {'mean |face err|':>15s} {'max |face err|':>14s} {'dist min':>8s} {'dist max':>8s}")
     for name, *_ in route:
@@ -233,6 +274,20 @@ def main() -> int:
         print(f"{name:22s} {sum(errs) / len(errs) if errs else float('nan'):15.1f} "
               f"{max(errs) if errs else float('nan'):14.1f} {min(r['dist'] for r in ph):8.2f} "
               f"{max(r['dist'] for r in ph):8.2f}")
+    if args.route in LOOP_ROUTES:
+        # per lap and opening: time the robot's centre spent in it, and its heading
+        print(f"{'lap':>3s} {'opening':16s} {'time in it':>10s} {'max |yaw err| from straight':>28s}")
+        for lp in sorted({r["lap"] for r in rows}):
+            for name, x0, x1, y0, y1, straight in HOME_DOORS:
+                door = [r for r in rows if r["lap"] == lp and x0 <= r["x"] <= x1 and y0 <= r["y"] <= y1]
+                if not door:
+                    print(f"{lp:3d} {name:16s} {'not passed':>10s}")
+                    continue
+                worst = max(abs(math.degrees(wrap(math.radians(r["yaw_deg"] - straight)))) for r in door)
+                print(f"{lp:3d} {name:16s} {door[-1]['t'] - door[0]['t']:9.1f}s {worst:27.1f} deg")
+        node.destroy_node()
+        rclpy.shutdown()
+        return 0
     for name, x0, x1, y0, y1, straight in DOORS:
         door = [r for r in rows if x0 <= r["x"] <= x1 and y0 <= r["y"] <= y1]
         if door and args.route == "diagonal":
